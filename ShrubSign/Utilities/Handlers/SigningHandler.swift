@@ -55,22 +55,19 @@ final class SigningHandler: NSObject {
 			throw SigningFileHandlerError.appNotFound
 		}
 		
-		let infoPlistURL = movedAppPath.appendingPathComponent("Info.plist")
-		guard
-			let originalInfoDictionary = NSDictionary(contentsOf: infoPlistURL),
-			let infoDictionary = originalInfoDictionary.mutableCopy() as? NSMutableDictionary
-		else {
-			throw SigningFileHandlerError.infoPlistNotFound
-		}
-		
-        _modifyDict(using: infoDictionary, with: _options)
-        if let icon = appIcon {
-            try _modifyDict(using: infoDictionary, for: icon, to: movedAppPath)
+        let modifiesInfo = _options.fileSharing || _options.itunesFileSharing || _options.proMotion
+            || _options.gameMode || _options.ipadFullscreen || _options.removeSupportedDevices
+            || _options.removeURLScheme || _options.experiment_supportLiquidGlass || _options.experiment_disableLiquidGlass
+            || _options.appAppearance != Options.defaultOptions.appAppearance
+            || _options.minimumAppRequirement != Options.defaultOptions.minimumAppRequirement
+            || _options.onlyModify || appIcon != nil
+
+        if modifiesInfo {
+            try updateInfoPlist(in: movedAppPath)
+        } else if !_fileManager.isReadableFile(atPath: movedAppPath.appendingPathComponent("Info.plist").path) {
+            throw SigningFileHandlerError.infoPlistNotFound
         }
-        if !originalInfoDictionary.isEqual(infoDictionary) {
-            try infoDictionary.write(to: infoPlistURL)
-        }
-		
+
 		if let name = _options.appName {
 			try await _modifyLocalesForName(name, for: movedAppPath)
 		}
@@ -173,6 +170,26 @@ final class SigningHandler: NSObject {
 }
 
 extension SigningHandler {
+    private func updateInfoPlist(in app: URL) throws {
+        let infoPlistURL = app.appendingPathComponent("Info.plist")
+
+		guard
+			let originalInfoDictionary = NSDictionary(contentsOf: infoPlistURL),
+			let infoDictionary = originalInfoDictionary.mutableCopy() as? NSMutableDictionary
+		else {
+			throw SigningFileHandlerError.infoPlistNotFound
+		}
+
+        _modifyDict(using: infoDictionary, with: _options)
+        if let icon = appIcon {
+            try _modifyDict(using: infoDictionary, for: icon, to: app)
+        }
+        if !originalInfoDictionary.isEqual(infoDictionary) {
+            try infoDictionary.write(to: infoPlistURL)
+        }
+
+    }
+
 	private func _modifyDict(using infoDictionary: NSMutableDictionary, with options: Options) {
 		if options.fileSharing { infoDictionary.setObject(true, forKey: "UISupportsDocumentBrowser" as NSCopying) }
 		if options.itunesFileSharing { infoDictionary.setObject(true, forKey: "UIFileSharingEnabled" as NSCopying) }
@@ -274,6 +291,7 @@ extension SigningHandler {
 				return
 			}
 			
+            guard dictionary["CFBundleDisplayName"] as? String != name else { return }
 			dictionary["CFBundleDisplayName"] = name
 			dictionary.write(toFile: plistURL.path, atomically: true)
 		}

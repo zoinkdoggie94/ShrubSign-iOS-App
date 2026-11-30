@@ -14,6 +14,9 @@ struct HexEditorView: View {
     @StateObject private var viewModel = HexEditorViewModel()
     @State private var searchText = ""
     @State private var showingUnsavedAlert = false
+    @State private var showingByteEdit = false
+    @State private var editedLine = 0
+    @State private var editedBytes = ""
     
     private enum ViewMode: Int, CaseIterable {
         case byte = 0
@@ -34,15 +37,25 @@ struct HexEditorView: View {
             headerView
             viewModeSegmentedControl
             searchBarView
-            contentView
+            if viewModel.isLoading {
+                ProgressView("Reading file…").padding()
+            } else {
+                if viewModel.isPreviewTruncated {
+                    Text("Showing the first 10 KB")
+                        .font(.caption).foregroundStyle(.secondary).padding(.bottom, 8)
+                }
+                if let error = viewModel.errorMessage {
+                    Text(error).foregroundStyle(.red).padding(.horizontal)
+                }
+                contentView
+            }
         }
         .onAppear {
             viewModel.loadFile(fileURL)
         }
         .alert("Unsaved Changes", isPresented: $showingUnsavedAlert) {
             Button("Save") {
-                viewModel.saveChanges()
-                dismiss()
+                if viewModel.saveChanges() { dismiss() }
             }
             Button("Discard", role: .destructive) {
                 dismiss()
@@ -50,6 +63,15 @@ struct HexEditorView: View {
             Button("Cancel", role: .cancel) { }
         } message: {
             Text("You have unsaved changes. Do you want to save them before closing?")
+        }
+        .alert("Edit bytes", isPresented: $showingByteEdit) {
+            TextField("Hexadecimal bytes", text: $editedBytes)
+                .textInputAutocapitalization(.characters)
+                .autocorrectionDisabled()
+            Button("Apply") { viewModel.replaceBytes(on: editedLine, with: editedBytes) }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Enter the same number of two-digit hex values, separated by spaces.")
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(.systemBackground))
@@ -78,12 +100,15 @@ struct HexEditorView: View {
             Spacer()
             
             Button {
+                currentViewMode = .byte
                 viewModel.toggleEditMode()
             } label: {
                 Image(systemName: viewModel.isEditingMode ? "checkmark.circle.fill" : "pencil.circle.fill")
                     .font(.system(size: 18, weight: .medium))
                     .foregroundColor(.accentColor)
             }
+            .accessibilityLabel(viewModel.isEditingMode ? "Save changes" : "Edit bytes")
+            .disabled(viewModel.isLoading || viewModel.hexLines.isEmpty)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
@@ -147,7 +172,7 @@ struct HexEditorView: View {
     }
     
     private var contentView: some View {
-        ScrollView {
+        ScrollView(currentViewMode == .byte ? [.horizontal, .vertical] : .vertical) {
             ScrollViewReader { proxy in
                 VStack(alignment: .leading, spacing: 0) {
                     switch currentViewMode {
@@ -175,15 +200,17 @@ struct HexEditorView: View {
                 HStack(spacing: 0) {
                     Text(line.address)
                         .foregroundColor(Color(red: 0.4, green: 0.5, blue: 0.9))
-                        .frame(width: 80, alignment: .leading)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .frame(minWidth: 80, alignment: .leading)
                     
                     Text(line.hexBytes)
                         .foregroundColor(.primary)
-                        .frame(width: 200, alignment: .leading)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .frame(minWidth: 200, alignment: .leading)
                     
                     Text(line.asciiText)
                         .foregroundColor(Color(red: 0.1, green: 0.6, blue: 0.3))
-                        .frame(alignment: .leading)
+                        .fixedSize(horizontal: true, vertical: false)
                     
                     Spacer()
                 }
@@ -197,7 +224,9 @@ struct HexEditorView: View {
                 .contentShape(Rectangle())
                 .onTapGesture {
                     if viewModel.isEditingMode {
-                        viewModel.selectByteForEditing(lineIndex: index)
+                        editedLine = index
+                        editedBytes = line.hexBytes.trimmingCharacters(in: .whitespaces)
+                        showingByteEdit = true
                     }
                 }
             }
@@ -238,7 +267,8 @@ class HexEditorViewModel: ObservableObject {
     private var fileData = Data()
     private var fileSize: Int = 0
     private let maxDisplayBytes = 10240 // 10KB at a time
-    private var currentOffset = 0
+    private let currentOffset = 0
+    var isPreviewTruncated: Bool { fileSize > maxDisplayBytes }
     private var searchMatches: [Int] = []
     private var currentMatchIndex = -1
     
@@ -271,7 +301,7 @@ class HexEditorViewModel: ObservableObject {
                 defer { try? fileHandle.close() }
                 
                 try fileHandle.seek(toOffset: UInt64(currentOffset))
-                fileData = fileHandle.readData(ofLength: min(maxDisplayBytes, fileSize - currentOffset))
+                fileData = try fileHandle.read(upToCount: min(maxDisplayBytes, fileSize)) ?? Data()
                 
                 await MainActor.run {
                     _processFileData()
@@ -288,40 +318,45 @@ class HexEditorViewModel: ObservableObject {
         }
     }
     
-    func saveChanges() {
-        guard let fileURL = fileURL, hasUnsavedChanges else { return }
-        
-        Task {
-            do {
-                let fileHandle = try FileHandle(forWritingTo: fileURL)
-                defer { try? fileHandle.close() }
-                
-                try fileHandle.seek(toOffset: UInt64(currentOffset))
-                fileHandle.write(fileData)
-                
-                await MainActor.run {
-                    hasUnsavedChanges = false
-                }
-                
-            } catch {
-                await MainActor.run {
-                    errorMessage = "Failed to save file: \(error.localizedDescription)"
-                }
-            }
+    @discardableResult
+    func saveChanges() -> Bool {
+        guard let fileURL, hasUnsavedChanges else { return true }
+        do {
+            let handle = try FileHandle(forWritingTo: fileURL)
+            defer { try? handle.close() }
+            try handle.seek(toOffset: UInt64(currentOffset))
+            try handle.write(contentsOf: fileData)
+            hasUnsavedChanges = false
+            errorMessage = nil
+            return true
+        } catch {
+            errorMessage = "Failed to save file: \(error.localizedDescription)"
+            return false
         }
     }
-    
+
     func toggleEditMode() {
+        if isEditingMode && !saveChanges() { return }
         isEditingMode.toggle()
-        if !isEditingMode && hasUnsavedChanges {
-            saveChanges()
+    }
+
+    func replaceBytes(on lineIndex: Int, with text: String) {
+        let start = lineIndex * 8
+        guard start >= 0, start < fileData.count else { return }
+        let end = min(start + 8, fileData.count)
+        let tokens = text.split(whereSeparator: \.isWhitespace)
+        let bytes = tokens.compactMap { $0.count == 2 ? UInt8($0, radix: 16) : nil }
+        guard bytes.count == tokens.count, bytes.count == end - start else {
+            errorMessage = "Enter exactly \(end - start) two-digit hex values."
+            return
         }
+        fileData.replaceSubrange(start..<end, with: bytes)
+        hasUnsavedChanges = true
+        errorMessage = nil
+        clearSearch()
+        _processFileData()
     }
-    
-    func selectByteForEditing(lineIndex: Int) {
-        print("Selected line \(lineIndex) for editing")
-    }
-    
+
     func performSearch(_ searchText: String) {
         guard !searchText.isEmpty else {
             clearSearch()

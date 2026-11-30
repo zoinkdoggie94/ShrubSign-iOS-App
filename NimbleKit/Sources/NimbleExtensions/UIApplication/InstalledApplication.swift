@@ -13,10 +13,11 @@ public struct InstalledApplication {
     public func confirmsInstall(
         expectedBuild: String?,
         previous: Self?,
-        wasAbsent: Bool
+        wasAbsent: Bool,
+        registrationReappeared: Bool = false
     ) -> Bool {
         if let expectedBuild, let buildVersion, expectedBuild != buildVersion { return false }
-        if wasAbsent { return true }
+        if wasAbsent || registrationReappeared { return true }
         guard let previous else { return false }
         if let bundlePath, let oldPath = previous.bundlePath, bundlePath != oldPath { return true }
         if let expectedBuild, let oldBuild = previous.buildVersion {

@@ -14,7 +14,7 @@ import NimbleViews
 // MARK: - View
 struct InstallationView: View {
     @AppStorage("Feather.installationMethod") private var _installationMethod: Int = 0
-    @AppStorage(ShrubInstallKey.mode) private var _mode: Int = ShrubInstallMode.automatic.rawValue
+    @AppStorage(ShrubInstallKey.mode) private var _mode: Int = ShrubInstallMode.localServer.rawValue
     @AppStorage(ShrubInstallKey.allowLocalNetwork) private var _allowLocalNetwork: Bool = false
     @AppStorage(ShrubInstallKey.customManifestURL) private var _customManifestURL: String = ""
     @StateObject private var _readiness = ShrubInstallReadiness.shared
@@ -75,7 +75,7 @@ extension InstallationView {
     @ViewBuilder
     private func _modeSection() -> some View {
         Section {
-            ForEach(ShrubInstallMode.allCases) { mode in
+            ForEach([ShrubInstallMode.localServer, .fullyLocal, .automatic]) { mode in
                 Button {
                     _mode = mode.rawValue
                     _readiness.refresh()

@@ -27,6 +27,7 @@ class ServerInstaller: Identifiable, ObservableObject {
     let app: AppInfoPresentable
     let viewModel: InstallerStatusViewModel
     var buildVersion: String?
+    private(set) var systemInstallURL: URL?
     @MainActor private(set) var activeMode: ShrubInstallMode?
 
     private struct Attempt {
@@ -44,7 +45,7 @@ class ServerInstaller: Identifiable, ObservableObject {
     static var mode: ShrubInstallMode {
         get {
             let raw = UserDefaults.standard.object(forKey: ShrubInstallKey.mode) as? Int
-            guard let raw, let mode = ShrubInstallMode(rawValue: raw) else { return .automatic }
+            guard let raw, let mode = ShrubInstallMode(rawValue: raw) else { return .localServer }
             return mode
         }
         set { UserDefaults.standard.set(newValue.rawValue, forKey: ShrubInstallKey.mode) }
@@ -56,7 +57,7 @@ class ServerInstaller: Identifiable, ObservableObject {
         case .fullyLocal, .localServer:
             return mode
         case .automatic:
-            return PersonalSSL.isTrusted() ? .fullyLocal : .localServer
+            return .localServer
         }
     }
 
@@ -64,7 +65,7 @@ class ServerInstaller: Identifiable, ObservableObject {
     static func getServerMethod() -> Int { mode.rawValue }
 
     static func setServerMethod(_ method: Int) {
-        mode = ShrubInstallMode(rawValue: method) ?? .automatic
+        mode = ShrubInstallMode(rawValue: method) ?? .localServer
     }
 
     static func allowLocalNetworkInstall() -> Bool {
@@ -143,13 +144,8 @@ class ServerInstaller: Identifiable, ObservableObject {
             throw ShrubInstallError.missingBundleIdentifier
         }
 
-        if _server == nil {
-            let (server, listenPort) = try _startServer(secure: false)
-            _server = server
-            port = listenPort
-        }
-
         activeMode = nil
+        systemInstallURL = nil
         let token = UUID()
         _setAttempt(Attempt(id: token, package: fileURL))
         let manifest: URL
@@ -159,25 +155,18 @@ class ServerInstaller: Identifiable, ObservableObject {
         case .localServer:
             manifest = try await _prepareLocalServer(bundleID: bundleID, token: token)
         case .automatic:
-            if PersonalSSL.isTrusted() {
-                do {
-                    manifest = try await _prepareFullyLocal(bundleID: bundleID, token: token)
-                } catch {
-                    try Task.checkCancellation()
-                    do {
-                        manifest = try await _prepareLocalServer(bundleID: bundleID, token: token)
-                    } catch let fallbackError {
-                        throw ShrubInstallError.manifestUnavailable(
-                            "Fully Local: \(error.localizedDescription) Semi Local: \(fallbackError.localizedDescription)"
-                        )
-                    }
-                }
-            } else {
+            do {
                 manifest = try await _prepareLocalServer(bundleID: bundleID, token: token)
+            } catch {
+                try Task.checkCancellation()
+                guard PersonalSSL.isTrusted() else { throw error }
+                manifest = try await _prepareFullyLocal(bundleID: bundleID, token: token)
             }
         }
+
         try Task.checkCancellation()
-        let page = _endpoint("/install", secure: false, token: token, host: PersonalSSL.host)
+        systemInstallURL = URL(string: Self.iTunesLink(manifest.absoluteString))
+        let page = _endpoint("/install", secure: activeMode == .fullyLocal, token: token, host: PersonalSSL.host)
         _setAttempt(Attempt(id: token, package: fileURL, html: _installPage(manifest: manifest, token: token)))
         return page
     }
@@ -207,6 +196,11 @@ class ServerInstaller: Identifiable, ObservableObject {
 
     @MainActor
     private func _prepareLocalServer(bundleID: String, token: UUID) async throws -> URL {
+        if _server == nil {
+            let (server, listenPort) = try _startServer(secure: false)
+            _server = server
+            port = listenPort
+        }
         let payload = payloadURL(secure: false, token: token)
         let displayName = app.name?.isEmpty == false ? (app.name ?? "ShrubSign App") : "ShrubSign App"
         let version = manifestBuildVersion
@@ -290,6 +284,13 @@ class ServerInstaller: Identifiable, ObservableObject {
     // MARK: - Routes
     func invalidateAttempt() {
         _setAttempt(nil)
+        systemInstallURL = nil
+    }
+
+    var hasPayloadRequest: Bool {
+        _attemptLock.lock()
+        defer { _attemptLock.unlock() }
+        return _attempt?.payloadRequested == true
     }
 
     private func _setAttempt(_ attempt: Attempt?) {
@@ -326,6 +327,7 @@ class ServerInstaller: Identifiable, ObservableObject {
                 ], body: .init(data: self._manifestData(token: token)))
 
             case "/payload.ipa" where attempt.html != nil:
+                let shouldReportDownload = !attempt.payloadRequested
                 let response = req.fileio.streamFile(at: attempt.package.path) { [weak self] result in
                     if case .success = result, req.method == .GET, !req.headers.contains(name: .range) {
                         self?._updateStatus(.installing, token: token)
@@ -333,12 +335,12 @@ class ServerInstaller: Identifiable, ObservableObject {
                 }
                 if req.method == .GET, response.status == .ok || response.status == .partialContent {
                     self._markPayloadRequested(token)
-                    self._updateStatus(.sendingPayload, token: token)
+                    if shouldReportDownload { self._updateStatus(.sendingPayload, token: token) }
                 }
                 response.headers.replaceOrAdd(name: .cacheControl, value: "no-store")
                 return response
 
-            case "/install" where !secure:
+            case "/install":
                 guard let html = attempt.html else { return Response(status: .notFound) }
                 return Response(status: .ok, headers: [
                     "Content-Type": "text/html; charset=utf-8",
@@ -346,7 +348,7 @@ class ServerInstaller: Identifiable, ObservableObject {
                     "Referrer-Policy": "no-referrer"
                 ], body: .init(string: html))
 
-            case "/install-status" where !secure:
+            case "/install-status":
                 return Response(status: .ok, headers: [
                     "Content-Type": "text/plain; charset=utf-8",
                     "Cache-Control": "no-store"

@@ -41,32 +41,29 @@ final class CertificateFileHandler: NSObject {
 			throw CertificateFileHandlerError.certNotValid
 		}
 		
-		let destinationURL = try await _directory()
+		let destinationURL = _fileManager.certificates(_uuid)
 
 		try _fileManager.createDirectory(at: destinationURL, withIntermediateDirectories: true)
-		try _fileManager.copyItem(at: _key, to: destinationURL.appendingPathComponent(_key.lastPathComponent))
-		try _fileManager.copyItem(at: _provision, to: destinationURL.appendingPathComponent(_provision.lastPathComponent))
+        try _fileManager.copyItem(at: _key, to: destinationURL.appendingPathComponent("Certificate.p12"))
+        try _fileManager.copyItem(at: _provision, to: destinationURL.appendingPathComponent("Profile.mobileprovision"))
 	}
 	
-	func addToDatabase() async throws {
-		
-		Storage.shared.addCertificate(
-			uuid: _uuid,
-			password: _keyPassword,
-			nickname: _certNickname,
-			ppq: _certPair?.PPQCheck ?? false,
-			expiration: _certPair?.ExpirationDate ?? Date()
-		) { _ in
-			print("[\(self._uuid)] Added to database")
-		}
-	}
-	
-	private func _directory() async throws -> URL {
-		// Documents/Feather/Certificates/\(UUID)
-		_fileManager.certificates(_uuid)
-	}
+    func addToDatabase() async throws {
+        try await Storage.shared.addCertificate(
+            uuid: _uuid,
+            password: _keyPassword,
+            nickname: _certNickname,
+            ppq: _certPair?.PPQCheck ?? false,
+            expiration: _certPair?.ExpirationDate ?? Date()
+        )
+    }
+
+    func clean() {
+        try? _fileManager.removeItem(at: _fileManager.certificates(_uuid))
+    }
 }
 
-private enum CertificateFileHandlerError: Error {
-	case certNotValid
+private enum CertificateFileHandlerError: LocalizedError {
+    case certNotValid
+    var errorDescription: String? { "The provisioning profile could not be read." }
 }

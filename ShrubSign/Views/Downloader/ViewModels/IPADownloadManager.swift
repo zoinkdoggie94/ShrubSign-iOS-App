@@ -114,7 +114,8 @@ class IPADownloadManager: NSObject, ObservableObject {
         try? fileManager.createDirectoryIfNeeded(at: downloadDirectory)
         
         let sanitized = URL(fileURLWithPath: filename).lastPathComponent
-        let actualName = sanitized.isEmpty ? "download.ipa" : sanitized
+        let name = sanitized.isEmpty ? "download" : sanitized
+        let actualName = name.lowercased().hasSuffix(".ipa") ? name : name + ".ipa"
         var destinationURL = downloadDirectory.appendingPathComponent(actualName)
         if fileManager.fileExists(atPath: destinationURL.path)
             || activeItems.contains(where: { $0.localPath == destinationURL }) {

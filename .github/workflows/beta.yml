@@ -2,14 +2,14 @@ name: ShrubSign Release
 
 on:
   push:
-    branches: [ "main" ]
+    branches: [ "main", "beta/3.4.0" ]
   workflow_dispatch:
 
 permissions:
   contents: write
 
 concurrency:
-  group: shrubsign-release
+  group: shrubsign-release-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -48,6 +48,12 @@ jobs:
           test_dir=$(mktemp -d)
           xcrun swiftc             NimbleKit/Sources/NimbleExtensions/UIApplication/InstalledApplication.swift             scripts/installer_completion_smoke.swift             -o "$test_dir/installer-completion"
           "$test_dir/installer-completion"
+
+      - name: Test catalog normalization
+        run: |
+          test_dir=$(mktemp -d)
+          xcrun swiftc ShrubSign/Views/Catalog/ShrubCatalogJSON.swift scripts/catalog_normalizer_smoke.swift -o "$test_dir/catalog-normalizer"
+          "$test_dir/catalog-normalizer"
 
       - name: Build
         run: |
@@ -124,15 +130,22 @@ jobs:
           fi
           printf '\n\nSource commit: `%s`\n' "$GITHUB_SHA" >> release_notes.md
 
+          RELEASE_FLAG=--prerelease
+          if [ "$GITHUB_REF" = "refs/heads/main" ]; then
+            RELEASE_FLAG=--latest
+          else
+            TAG="v${VERSION}-beta.${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}"
+          fi
           gh release create "$TAG" "packages/ShrubSign.ipa" \
             --title "ShrubSign ${VERSION} · Build ${APP_BUILD}" \
             --notes-file release_notes.md \
             --target "${{ github.sha }}" \
-            --latest
+            "$RELEASE_FLAG"
 
           echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
 
       - name: Update AltStore repo.json after release
+        if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ env.RELEASE_TAG }}
@@ -141,7 +154,7 @@ jobs:
           python3 scripts/update_repo.py
 
       - name: Notify Discord
-        if: vars.SHRUBSIGN_NOTIFY_DISCORD == 'true'
+        if: github.ref == 'refs/heads/main' && vars.SHRUBSIGN_NOTIFY_DISCORD == 'true'
         continue-on-error: true
         env:
           DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}

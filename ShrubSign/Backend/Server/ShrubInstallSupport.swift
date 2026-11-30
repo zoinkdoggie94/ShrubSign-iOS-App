@@ -22,7 +22,7 @@ enum ShrubInstallKey {
 
 // MARK: - Modes
 enum ShrubInstallMode: Int, CaseIterable, Identifiable {
-    /// Uses trusted Fully Local first, with Semi Local as a fallback.
+    /// Uses Semi Local first, with trusted Fully Local as a fallback.
     case automatic = 2
     case fullyLocal = 0
     case localServer = 1
@@ -40,7 +40,7 @@ enum ShrubInstallMode: Int, CaseIterable, Identifiable {
     var subtitle: String {
         switch self {
         case .automatic:
-            return "Starts with Fully Local when trusted. Uses Semi Local when the local setup is unavailable."
+            return "Starts with Semi Local. Falls back to Fully Local if its trust profile is ready."
         case .fullyLocal:
             return "The manifest and the IPA are served from this device over trusted HTTPS. Works offline."
         case .localServer:
@@ -50,9 +50,9 @@ enum ShrubInstallMode: Int, CaseIterable, Identifiable {
 
     var footnote: String {
         switch self {
-        case .automatic: return "Recommended"
+        case .automatic: return "Fallback when configured"
         case .fullyLocal: return "One-time trust profile"
-        case .localServer: return "Needs internet"
+        case .localServer: return "Recommended · needs internet"
         }
     }
 

@@ -105,6 +105,7 @@ enum FR {
 					completion(nil)
 				}
 			} catch {
+                handler.clean()
 				await MainActor.run {
 					completion(error)
 				}
@@ -113,6 +114,32 @@ enum FR {
 	}
 	
 	
+    static func importCertificateDocument(
+        _ url: URL, completion: @escaping @MainActor (Error?) -> Void
+    ) {
+        Task.detached {
+            do {
+                let document = try ShrubCertificateDocument.read(from: url)
+                try await document.withSigningFiles { p12, profile in
+                    guard checkPasswordForCertificate(for: p12, with: document.password, using: profile) else {
+                        throw NSError(domain: "ShrubSign.Certificate", code: 1,
+                                      userInfo: [NSLocalizedDescriptionKey: "This certificate package contains an invalid P12 or password."])
+                    }
+                    try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                        handleCertificateFiles(p12URL: p12, provisionURL: profile,
+                                               p12Password: document.password, certificateName: document.name) { error in
+                            if let error { continuation.resume(throwing: error) }
+                            else { continuation.resume() }
+                        }
+                    }
+                }
+                await completion(nil)
+            } catch {
+                await completion(error)
+            }
+        }
+    }
+
 	static func checkPasswordForCertificate(
 		for key: URL,
 		with password: String,

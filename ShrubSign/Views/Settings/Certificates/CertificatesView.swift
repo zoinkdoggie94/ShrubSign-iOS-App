@@ -8,12 +8,17 @@
 import SwiftUI
 import NimbleViews
 import UIKit
+import UniformTypeIdentifiers
 
 // MARK: - View
 struct CertificatesView: View {
 	@AppStorage("feather.selectedCert") private var _storedSelectedCert: Int = 0
     @AppStorage("ShrubSign.preferredCertificateUUID") private var preferredUUID = ""
 	
+    @State private var certificateToExport: CertificatePair?
+    @State private var confirmExport = false
+    @State private var exportDocument: ShrubCertificateDocument?
+    @State private var exporting = false
     @State private var certificateSearch = ""
     @State private var certificateFilter = 0
     @State private var certificateOrder = 0
@@ -148,12 +153,50 @@ struct CertificatesView: View {
 		}
 		.sheet(isPresented: $_isAddingPresenting) {
 			CertificatesAddView()
-				.presentationDetents([.medium])
+				.presentationDetents([.large])
 		}
+        .alert("Export signing credentials?", isPresented: $confirmExport) {
+            Button("Export") {
+                if let certificateToExport { prepareExport(certificateToExport) }
+                certificateToExport = nil
+            }
+            Button("Cancel", role: .cancel) { certificateToExport = nil }
+        } message: {
+            Text("Anyone with the .shrubsign file can use this signing identity. Save it somewhere private.")
+        }
+        .fileExporter(isPresented: $exporting, document: exportDocument,
+                      contentType: .shrubSignCertificate, defaultFilename: exportDocument?.filename) { result in
+            exportDocument = nil
+            if case .failure(let error) = result {
+                UIAlertController.showAlertWithOk(title: "Export failed", message: error.localizedDescription)
+            }
+        }
 	}
 }
 
 extension CertificatesView {
+    private func prepareExport(_ cert: CertificatePair) {
+        let storage = Storage.shared
+        guard let key = storage.getFile(.certificate, from: cert),
+              let profile = storage.getFile(.provision, from: cert) else {
+            UIAlertController.showAlertWithOk(title: "Export failed", message: "The saved P12 or provisioning profile is missing.")
+            return
+        }
+        let nickname = cert.nickname?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = nickname.flatMap { $0.isEmpty ? nil : $0 }
+            ?? storage.getProvisionFileDecoded(for: cert)?.Name ?? "ShrubSign Certificate"
+        do {
+            exportDocument = ShrubCertificateDocument(
+                name: name, certificate: try Data(contentsOf: key),
+                provisioningProfile: try Data(contentsOf: profile),
+                password: storage.certificatePassword(for: cert)
+            )
+            exporting = true
+        } catch {
+            UIAlertController.showAlertWithOk(title: "Export failed", message: error.localizedDescription)
+        }
+    }
+
     private func restorePreferredCertificate() {
         guard !preferredUUID.isEmpty,
               let index = certificates.firstIndex(where: { $0.uuid == preferredUUID }) else { return }
@@ -164,6 +207,7 @@ extension CertificatesView {
 	private func _cellButton(for cert: CertificatePair, at index: Int) -> some View {
 		Button {
 			_selectedCertBinding.wrappedValue = index
+            if _bindingSelectedCert == nil { preferredUUID = cert.uuid ?? "" }
 		} label: {
 			CertificatesCellView(
 				cert: cert
@@ -222,6 +266,10 @@ extension CertificatesView {
 		} label: {
 			Label(.localized("Get Info"), systemImage: "info.circle")
 		}
+        Button("Export .shrubsign", systemImage: "square.and.arrow.up") {
+            certificateToExport = cert
+            confirmExport = true
+        }
 	}
 	
 

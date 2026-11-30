@@ -13,6 +13,8 @@ import IDeviceSwift
 struct InstallPreviewView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var dynamicType
     @AppStorage("Feather.useShareSheetForArchiving") private var useShareSheet = false
 
     @StateObject private var viewModel: InstallerStatusViewModel
@@ -37,6 +39,10 @@ struct InstallPreviewView: View {
     @State private var openingSafari = false
     @State private var profileMessage: String?
     @State private var copiedError = false
+    @State private var showErrorDetails = false
+    @State private var openingSystemPrompt = false
+    @State private var requestedSystemPrompt = false
+    @State private var sawRegistrationDisappear = false
     @State private var shareURL: URL?
 
     let app: AppInfoPresentable
@@ -62,11 +68,15 @@ struct InstallPreviewView: View {
     }
 
     var body: some View {
-        ViewThatFits(in: .vertical) {
-            content.fixedSize(horizontal: false, vertical: true)
-            ScrollView { content }
+        Group {
+            if dynamicType.isAccessibilitySize {
+                ScrollView { content }
+            } else {
+                content.fixedSize(horizontal: false, vertical: true)
+            }
         }
-        .frame(idealWidth: 420)
+        .frame(idealWidth: 440)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: statusKey)
         .sheet(isPresented: $showsInstallBrowser) {
             if let installPage {
                 SafariRepresentableView(url: embeddedInstallPage(installPage)) {
@@ -76,6 +86,17 @@ struct InstallPreviewView: View {
             }
         }
         .onReceive(viewModel.$status, perform: handle)
+        .alert("Install details", isPresented: $showErrorDetails) {
+            Button(copiedError ? "Copied" : "Copy details") {
+                if case .issue(let error, _) = stage {
+                    UIPasteboard.general.string = error.localizedDescription
+                    copiedError = true
+                }
+            }
+            Button("Close", role: .cancel) {}
+        } message: {
+            if case .issue(let error, _) = stage { Text(error.localizedDescription) }
+        }
         .alert("Mark app installed?", isPresented: $confirmManualCompletion) {
             Button("Mark Installed", action: markInstalledManually)
             Button("Cancel", role: .cancel) {}
@@ -88,7 +109,6 @@ struct InstallPreviewView: View {
                 ShrubInstallReadiness.shared.refresh()
                 if PersonalSSL.isTrusted() { profileMessage = "Local profile trusted. Tap Try again to continue." }
             } else if handedOff, recordID != nil {
-                BackgroundAudioManager.shared.start(force: true, installation: installer.id)
                 _ = checkInstalled()
             }
         }
@@ -101,8 +121,8 @@ struct InstallPreviewView: View {
     }
 
     private var content: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            HStack(alignment: .top, spacing: 10) {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .center, spacing: 10) {
                 Text(isSharing ? "Export IPA" : "Install app")
                     .font(.headline)
                     .accessibilityAddTraits(.isHeader)
@@ -123,13 +143,19 @@ struct InstallPreviewView: View {
             if case .issue(let error, _) = stage {
                 recovery(error)
             } else if case .waitingForApproval = stage, !showsInstallBrowser {
-                VStack(alignment: .leading, spacing: 8) {
-                    Button("Open in Safari") { openInstallPageInSafari() }
+                HStack(spacing: 10) {
+                    Button(requestedSystemPrompt ? "Show Install Prompt" : "Install", action: openSystemPrompt)
                         .buttonStyle(.borderedProminent)
-                        .disabled(openingSafari)
-                    Button("Try again in ShrubSign") {
-                        finish(ShrubInstallError.handoffTimedOut, unconfirmed: true)
-                        retry()
+                        .disabled(openingSystemPrompt || openingSafari)
+                    Menu {
+                        Button("Open in Safari", systemImage: "safari", action: openInstallPageInSafari)
+                        Button("Open install page here", systemImage: "arrow.up.right.square") {
+                            startHandoffBackgroundWork()
+                            showsInstallBrowser = true
+                        }
+                        Button("Start over", systemImage: "arrow.clockwise") { retry() }
+                    } label: {
+                        Label("More install options", systemImage: "ellipsis.circle").labelStyle(.iconOnly)
                     }
                     .buttonStyle(.bordered)
                 }
@@ -143,19 +169,21 @@ struct InstallPreviewView: View {
                         .buttonStyle(.bordered)
                 }
             }
-            if payloadRequested && (installProgressStale || isInstallUnconfirmed) {
-                if isInstallUnconfirmed {
-                    Button("Check again") { _ = checkInstalled() }
-                        .buttonStyle(.bordered)
-                }
-                Button("I verified the app opens") { confirmManualCompletion = true }
-                    .buttonStyle(.bordered)
-            }
         }
-        .controlSize(.large)
-        .padding(24)
+        .padding(20)
         .frame(maxWidth: 460)
         .frame(maxWidth: .infinity)
+    }
+
+    private var statusKey: Int {
+        switch stage {
+        case .packaging: return 0
+        case .preparing: return 1
+        case .waitingForApproval: return 2
+        case .transferring, .installing: return installProgressStale ? 4 : 3
+        case .completed: return 5
+        case .issue: return 6
+        }
     }
 
     private var status: LocalizedStringKey {
@@ -172,12 +200,12 @@ struct InstallPreviewView: View {
 
     private var detail: LocalizedStringKey? {
         switch stage {
-        case .waitingForApproval: return "Tap Install on the install page and confirm the iOS prompt."
+        case .waitingForApproval: return "Tap Install and confirm the iOS prompt."
         case .transferring where installProgressStale:
-            return "iOS is handling the installation. Check your Home Screen if the app already appears."
+            return "Waiting for iOS to register the app."
         case .transferring: return isServerInstall ? "Keep ShrubSign open while the IPA transfers." : nil
         case .installing where installProgressStale:
-            return "iOS has stopped reporting progress. Check for the app on your Home Screen."
+            return "Waiting for iOS to register the app."
         case .installing: return isServerInstall ? "iOS is finishing the installation." : nil
         default: return nil
         }
@@ -220,48 +248,45 @@ struct InstallPreviewView: View {
 
     @ViewBuilder
     private func recovery(_ error: Error) -> some View {
-        Text(error.localizedDescription)
+        Text(profileMessage ?? error.localizedDescription)
             .font(.subheadline)
             .foregroundStyle(.secondary)
-            .fixedSize(horizontal: false, vertical: true)
+            .lineLimit(dynamicType.isAccessibilitySize ? nil : 2)
 
-        VStack(alignment: .leading, spacing: 8) {
-            if case .selfInstall? = error as? ShrubInstallError {
+        HStack(spacing: 10) {
+            if isInstallUnconfirmed && payloadRequested {
+                Button("Check again") { _ = checkInstalled() }
+                    .buttonStyle(.borderedProminent)
+            } else if case .selfInstall? = error as? ShrubInstallError {
                 EmptyView()
             } else {
                 Button("Try again") { retry() }
                     .buttonStyle(.borderedProminent)
-                if case .handoffTimedOut? = error as? ShrubInstallError, isServerInstall {
-                    Button("Open in Safari") { retry(inSafari: true) }
-                        .buttonStyle(.bordered)
+            }
+            Menu {
+                if isInstallUnconfirmed {
+                    Button("Try again", systemImage: "arrow.clockwise") { retry() }
+                    if payloadRequested {
+                        Button("I verified the app opens", systemImage: "checkmark") { confirmManualCompletion = true }
+                    }
                 }
                 if isServerInstall {
                     Button("Try \(alternateMode.title)") {
                         mode = alternateMode
                         retry()
                     }
-                    .buttonStyle(.bordered)
-                    if !PersonalSSL.isTrusted() {
-                        Button("Install local profile") { openProfileSetup() }
-                            .buttonStyle(.bordered)
+                    if alternateMode == .fullyLocal || mode == .fullyLocal {
+                        Button("Install local trust profile", action: openProfileSetup)
                     }
                 }
-            }
-            Button(copiedError ? "Copied" : "Copy error details") {
-                UIPasteboard.general.string = error.localizedDescription
-                copiedError = true
+                Button("Install details", systemImage: "info.circle") { showErrorDetails = true }
+                if let onFinished {
+                    Button("Skip app") { onFinished(error) }
+                }
+            } label: {
+                Label("More recovery options", systemImage: "ellipsis.circle").labelStyle(.iconOnly)
             }
             .buttonStyle(.bordered)
-            if let onFinished {
-                Button("Skip app") { onFinished(error) }
-                    .buttonStyle(.bordered)
-            }
-        }
-
-        if let profileMessage {
-            Text(profileMessage)
-                .font(.footnote)
-                .foregroundStyle(.secondary)
         }
     }
 
@@ -322,11 +347,14 @@ struct InstallPreviewView: View {
                     try await install(file, inSafari: inSafari)
                     return
                 }
-                let package = try await Task.detached(priority: .userInitiated) {
+                let packaging = Task.detached(priority: .userInitiated) {
                     let handler = ArchiveHandler(app: app, viewModel: viewModel)
                     do {
+                        try Task.checkCancellation()
                         try await handler.move()
+                        try Task.checkCancellation()
                         let url = try await handler.archive(forLocalInstall: localInstall)
+                        try Task.checkCancellation()
                         if isSharing {
                             let exported = try await handler.moveToArchive(url, shouldOpen: !settings)
                             handler.clean()
@@ -337,7 +365,12 @@ struct InstallPreviewView: View {
                         handler.clean()
                         throw error
                     }
-                }.value
+                }
+                let package = try await withTaskCancellationHandler {
+                    try await packaging.value
+                } onCancel: {
+                    packaging.cancel()
+                }
                 if Task.isCancelled {
                     if !isSharing, let file = package.0 {
                         try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
@@ -370,8 +403,9 @@ struct InstallPreviewView: View {
             return
         }
 
-        wasInstalled = app.identifier.flatMap { UIApplication.appIsInstalled($0) }
-        previousRegistration = app.identifier.flatMap { UIApplication.installedApplication($0) }
+        let bundleID = app.identifier?.trimmingCharacters(in: .whitespacesAndNewlines)
+        wasInstalled = bundleID.flatMap { UIApplication.appIsInstalled($0) }
+        previousRegistration = bundleID.flatMap { UIApplication.installedApplication($0, knownInstalled: wasInstalled) }
         stage = .preparing
         let page = try await installer.prepareInstallHandoff(mode: mode)
         try Task.checkCancellation()
@@ -380,14 +414,31 @@ struct InstallPreviewView: View {
         installPage = page
         stage = .waitingForApproval
         installer.keepServerAliveDuringInstall()
-        BackgroundAudioManager.shared.start(force: true, installation: installer.id)
-        beginBackgroundTask()
         startWatchdog(seconds: 120, waitingForApproval: true)
-        if inSafari {
-            openInstallPageInSafari()
-        } else {
-            showsInstallBrowser = true
+        if inSafari { openInstallPageInSafari() }
+    }
+
+    private func openSystemPrompt() {
+        guard !openingSystemPrompt, case .waitingForApproval = stage,
+              let url = installer.systemInstallURL, let recordID else { return }
+        openingSystemPrompt = true
+        startHandoffBackgroundWork()
+        UIApplication.shared.open(url, options: [:]) { opened in
+            guard self.recordID == recordID else { return }
+            openingSystemPrompt = false
+            requestedSystemPrompt = opened
+            guard case .waitingForApproval = stage else { return }
+            if opened {
+                startWatchdog(seconds: 120, waitingForApproval: true)
+            } else {
+                showsInstallBrowser = true
+            }
         }
+    }
+
+    private func startHandoffBackgroundWork() {
+        BackgroundAudioManager.shared.start(installation: installer.id)
+        beginBackgroundTask()
     }
 
     private func embeddedInstallPage(_ page: URL) -> URL {
@@ -399,6 +450,7 @@ struct InstallPreviewView: View {
     private func openInstallPageInSafari() {
         guard !openingSafari, case .waitingForApproval = stage, let page = installPage, let recordID else { return }
         openingSafari = true
+        startHandoffBackgroundWork()
         UIApplication.shared.open(page, options: [:]) { opened in
             guard self.recordID == recordID else { return }
             openingSafari = false
@@ -426,6 +478,12 @@ struct InstallPreviewView: View {
     }
 
     private func retry(inSafari: Bool = false) {
+        if let recordID {
+            ShrubSigningCenter.shared.finish(id: recordID, error: ShrubInstallError.installSheetClosed,
+                                             unconfirmed: payloadRequested)
+            self.recordID = nil
+        }
+        stopMonitoring()
         preparation?.cancel()
         preparation = nil
         handedOff = false
@@ -433,6 +491,8 @@ struct InstallPreviewView: View {
         profileMessage = nil
         copiedError = false
         payloadRequested = false
+        requestedSystemPrompt = false
+        sawRegistrationDisappear = false
         installProgressStale = false
         lastProgressAt = nil
         viewModel.installProgress = 0
@@ -465,23 +525,28 @@ struct InstallPreviewView: View {
         }
     }
 
-    private func pollProgress() {
+    private func pollProgress(registrationOnly: Bool = false) {
         guard let bundleID = app.identifier, !bundleID.isEmpty else { return }
-        let model = viewModel
         progressTask = Task { @MainActor in
+            let deadline = ProcessInfo.processInfo.systemUptime + 90
             while !Task.isCancelled {
                 let now = ProcessInfo.processInfo.systemUptime
-                if let raw = UIApplication.installProgress(for: bundleID, makeSynchronous: false),
-                   raw.isFinite, raw > model.installProgress {
-                    model.installProgress = min(raw, 1)
-                    lastProgressAt = now
-                    installProgressStale = false
+                if scenePhase == .active {
+                    if checkInstalled() { return }
+                    if !registrationOnly,
+                       let raw = UIApplication.installProgress(for: bundleID, makeSynchronous: false),
+                       raw.isFinite, raw > viewModel.installProgress {
+                        viewModel.installProgress = min(raw, 1)
+                        lastProgressAt = now
+                        installProgressStale = false
+                    }
+                    if !installProgressStale, let lastProgressAt, now - lastProgressAt >= 8 {
+                        installProgressStale = true
+                    }
                 }
-                if let lastProgressAt, now - lastProgressAt >= 8 {
-                    installProgressStale = true
-                }
-                if checkInstalled() { return }
-                do { try await Task.sleep(nanoseconds: 1_000_000_000) }
+                if registrationOnly && now >= deadline { return }
+                let interval: UInt64 = registrationOnly || scenePhase != .active ? 5 : installProgressStale ? 2 : 1
+                do { try await Task.sleep(nanoseconds: interval * 1_000_000_000) }
                 catch { return }
             }
         }
@@ -489,12 +554,19 @@ struct InstallPreviewView: View {
 
     @discardableResult
     private func checkInstalled() -> Bool {
-        guard payloadRequested, let bundleID = app.identifier,
-              let registered = UIApplication.installedApplication(bundleID),
-              registered.confirmsInstall(expectedBuild: installer.buildVersion,
-                                         previous: previousRegistration, wasAbsent: wasInstalled == false) else {
-            return false
+        guard recordID != nil, payloadRequested || installer.hasPayloadRequest,
+              let bundleID = app.identifier?.trimmingCharacters(in: .whitespacesAndNewlines) else { return false }
+        payloadRequested = true
+
+        let installed = UIApplication.appIsInstalled(bundleID)
+        if wasInstalled == true && installed == false {
+            sawRegistrationDisappear = true
         }
+        guard let registered = UIApplication.installedApplication(bundleID, knownInstalled: installed),
+              registered.confirmsInstall(expectedBuild: installer.buildVersion,
+                                         previous: previousRegistration, wasAbsent: wasInstalled == false,
+                                         registrationReappeared: sawRegistrationDisappear) else { return false }
+
         finish(nil)
         return true
     }
@@ -514,6 +586,7 @@ struct InstallPreviewView: View {
         stopMonitoring()
         if let error {
             stage = .issue(error, unconfirmed: unconfirmed)
+            if unconfirmed && payloadRequested { pollProgress(registrationOnly: true) }
         } else {
             stage = .completed
             onFinished?(nil)
@@ -523,6 +596,7 @@ struct InstallPreviewView: View {
     private func stopMonitoring() {
         showsInstallBrowser = false
         openingSafari = false
+        openingSystemPrompt = false
         installPage = nil
         watchdog?.cancel()
         watchdog = nil
@@ -530,9 +604,10 @@ struct InstallPreviewView: View {
         progressTask = nil
         endBackgroundTask()
         BackgroundAudioManager.shared.stop(installation: installer.id)
-        if handedOff {
-            installer.keepServerAliveDuringInstall(for: 60)
+        if handedOff && payloadRequested {
+            installer.keepServerAliveDuringInstall(for: 30)
         } else {
+            installer.invalidateAttempt()
             installer.stopKeepingAlive()
         }
     }
@@ -545,7 +620,7 @@ struct InstallPreviewView: View {
                 ShrubSigningCenter.shared.finish(id: recordID, error: ShrubInstallError.installSheetClosed, unconfirmed: true)
             }
             self.recordID = nil
-            stopMonitoring()
         }
+        stopMonitoring()
     }
 }

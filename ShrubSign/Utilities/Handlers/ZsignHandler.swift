@@ -38,17 +38,25 @@ final class ZsignHandler {
 	}
 	
 	func sign() async throws {
-		guard let cert = _certificate else {
-			throw SigningFileHandlerError.missingCertifcate
-		}
-		
+        let credentials = await MainActor.run {
+            guard let cert = _certificate,
+                  let provision = Storage.shared.getFile(.provision, from: cert),
+                  let key = Storage.shared.getFile(.certificate, from: cert) else {
+                return nil as (URL, URL, String)?
+            }
+            return (provision, key, Storage.shared.certificatePassword(for: cert))
+        }
+        guard let (provision, key, password) = credentials else {
+            throw SigningFileHandlerError.missingCertifcate
+        }
+
         var signingError: Error?
         var callbackSucceeded: Bool?
         let succeeded = Zsign.sign(
             appPath: _appUrl.relativePath,
-            provisionPath: Storage.shared.getFile(.provision, from: cert)?.path ?? "",
-            p12Path: Storage.shared.getFile(.certificate, from: cert)?.path ?? "",
-            p12Password: cert.password ?? "",
+            provisionPath: provision.path,
+            p12Path: key.path,
+            p12Password: password,
             entitlementsPath: _options.appEntitlementsFile?.path ?? "",
             customIdentifier: _options.appIdentifier ?? "",
             customName: _options.appName ?? "",

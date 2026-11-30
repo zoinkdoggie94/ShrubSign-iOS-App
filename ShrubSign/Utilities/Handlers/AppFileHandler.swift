@@ -140,21 +140,25 @@ final class AppFileHandler: NSObject, @unchecked Sendable {
 	func addToDatabase() async throws {
 		let app = try await _directory()
 		
-		guard let appUrl = _fileManager.getPath(in: app, for: "app") else {
-			return
-		}
+		guard let appUrl = _fileManager.getPath(in: app, for: "app"),
+              let bundle = Bundle(url: appUrl), let identifier = bundle.bundleIdentifier,
+              let executable = bundle.executableURL, _fileManager.isReadableFile(atPath: executable.path) else {
+            try? _fileManager.removeItem(at: app)
+            throw ImportedFileHandlerError.invalidAppBundle
+        }
 		
-		let bundle = Bundle(url: appUrl)
-		
-		Storage.shared.addImported(
-			uuid: _uuid,
-			appName: bundle?.name,
-			appIdentifier: bundle?.bundleIdentifier,
-			appVersion: bundle?.version,
-			appIcon: bundle?.iconFileName
-		) { _ in
-			print("[\(self._uuid)] Added to database")
-		}
+        do {
+            try await Storage.shared.addImported(
+                uuid: _uuid,
+                appName: bundle.name,
+                appIdentifier: identifier,
+                appVersion: bundle.version,
+                appIcon: bundle.iconFileName
+            )
+        } catch {
+            try? _fileManager.removeItem(at: app)
+            throw error
+        }
 	}
 	
 	private func _directory() async throws -> URL {
@@ -167,14 +171,19 @@ final class AppFileHandler: NSObject, @unchecked Sendable {
 	}
 }
 
-enum ImportedFileHandlerError: Error, CustomStringConvertible {
+enum ImportedFileHandlerError: LocalizedError, CustomStringConvertible {
 	case payloadNotFound
+    case invalidAppBundle
 	case notEnoughDiskSpace(needed: Int64, available: Int64)
 	case extractionFailed
 	case zipLibraryNotAvailable
 	
+    var errorDescription: String? { description }
+
 	var description: String {
 		switch self {
+		case .invalidAppBundle:
+            return "The Payload folder does not contain a valid app bundle and executable."
 		case .payloadNotFound:
 			return "No Payload folder was found in the archive. The file may be corrupted."
 		case .notEnoughDiskSpace(let needed, let available):

@@ -16,3 +16,7 @@ extension UTType {
 		UTType(filenameExtension: "mobileprovision", conformingTo: .data)!
 	}
 }
+
+extension UTType {
+    static let shrubSignCertificate = UTType(exportedAs: "com.shrubhub.shrubsign.certificate", conformingTo: .data)
+}

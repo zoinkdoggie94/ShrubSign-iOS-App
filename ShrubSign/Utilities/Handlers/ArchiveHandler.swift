@@ -12,7 +12,7 @@ import SwiftUI
 import IDeviceSwift
 
 // Posting a SwiftUI state change for every ZIP progress callback can flood the
-// main actor during large IPA creation. Keep it to roughly ten updates/second.
+// main actor during large IPA creation. Keep it to roughly five updates/second.
 private final class ShrubArchiveProgressGate {
     private let lock = NSLock()
     private var lastReport: TimeInterval = 0
@@ -21,7 +21,7 @@ private final class ShrubArchiveProgressGate {
         lock.lock()
         defer { lock.unlock() }
         let now = ProcessInfo.processInfo.systemUptime
-        if progress >= 1 || now - lastReport >= 0.10 {
+        if progress >= 1 || now - lastReport >= 0.20 {
             lastReport = now
             return true
         }

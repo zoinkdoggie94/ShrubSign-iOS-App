@@ -74,7 +74,9 @@ extension UIApplication {
     }
 
     /// A registered application, excluding the placeholder shown during installation.
-    static public func installedApplication(_ identifier: String) -> InstalledApplication? {
+    static public func installedApplication(_ identifier: String, knownInstalled: Bool? = nil) -> InstalledApplication? {
+        let installed = knownInstalled ?? appIsInstalled(identifier)
+        guard installed != false else { return nil }
         let selector = NSSelectorFromString("applicationProxyForIdentifier:")
         guard let proxyClass = NSClassFromString("LSApplicationProxy") as? NSObject.Type,
               class_getClassMethod(proxyClass, selector) != nil,
@@ -83,16 +85,18 @@ extension UIApplication {
         }
 
         let placeholder = NSSelectorFromString("isPlaceholder")
-        guard proxy.responds(to: placeholder), let method = proxy.method(for: placeholder) else { return nil }
-        typealias IsPlaceholder = @convention(c) (NSObject, Selector) -> Bool
-        guard !unsafeBitCast(method, to: IsPlaceholder.self)(proxy, placeholder),
-              appIsInstalled(identifier) != false else { return nil }
+        if proxy.responds(to: placeholder), let method = proxy.method(for: placeholder) {
+            typealias IsPlaceholder = @convention(c) (NSObject, Selector) -> Bool
+            guard !unsafeBitCast(method, to: IsPlaceholder.self)(proxy, placeholder) else { return nil }
+        } else {
+            guard installed == true else { return nil }
+        }
 
         let bundleURL = NSSelectorFromString("bundleURL")
         let version = NSSelectorFromString("bundleVersion")
         let url = proxy.responds(to: bundleURL) ? proxy.perform(bundleURL)?.takeUnretainedValue() as? URL : nil
         let build = proxy.responds(to: version) ? proxy.perform(version)?.takeUnretainedValue() as? String : nil
-        guard url?.isFileURL == true || build != nil else { return nil }
+        guard installed == true || url?.isFileURL == true || build != nil else { return nil }
         return InstalledApplication(bundlePath: url?.standardizedFileURL.path, buildVersion: build)
     }
 

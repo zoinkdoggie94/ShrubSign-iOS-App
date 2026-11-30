@@ -69,24 +69,16 @@ struct DownloadItemRow: View {
             Spacer()
             
             if !item.isFinished {
-                ZStack {
-                    Circle()
-                        .trim(from: 0, to: item.progress)
-                        .stroke(Color.accentColor, style: StrokeStyle(lineWidth: 2.3, lineCap: .round))
-                        .rotationEffect(.degrees(-90))
-                        .frame(width: 31, height: 31)
-                        .animation(.smooth, value: item.progress)
-
-                    Image(systemName: item.progress >= 0.75 ? "archivebox" : "square.fill")
-                        .foregroundStyle(.tint)
-                        .font(.footnote).bold()
+                Button {
+                    deleteItem(item)
+                } label: {
+                    ProgressView(value: item.progress)
+                        .progressViewStyle(.circular)
+                        .frame(width: 44, height: 44)
+                        .overlay { Image(systemName: "stop.fill").font(.caption2) }
                 }
-                .onTapGesture {
-                    if item.progress <= 0.75 {
-                        deleteItem(item)
-                    }
-                }
-                .buttonStyle(.plain)
+                .buttonStyle(.borderless)
+                .accessibilityLabel("Cancel download")
             }
         }
         .padding(.vertical, 6)
@@ -106,10 +98,13 @@ struct DownloadItemRow: View {
             fileConfirmationDialogButtons()
         }
         .contextMenu {
-            fileConfirmationDialogButtons()
+            if item.isFinished { fileConfirmationDialogButtons() }
         }
         .swipeActions(edge: .trailing) {
-            swipeActions()
+            if item.isFinished { swipeActions() }
+            else {
+                Button("Cancel download", systemImage: "stop.fill", role: .destructive) { deleteItem(item) }
+            }
         }
     }
     

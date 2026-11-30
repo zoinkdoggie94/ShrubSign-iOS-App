@@ -73,7 +73,18 @@ struct ShrubSignApp: App {
                 return
             }
 
-            if url.pathExtension == "ksign" {
+            if extensionName == "shrubsign" {
+                FR.importCertificateDocument(url) { error in
+                    if let error {
+                        UIAlertController.showAlertWithOk(title: "Import failed", message: error.localizedDescription)
+                    } else {
+                        UIAlertController.showAlertWithOk(title: "Certificate imported", message: "This signing identity is now available in Certificates.")
+                    }
+                }
+                return
+            }
+
+            if extensionName == "ksign" {
                 UIAlertController.showAlertWithOk(title: .localized("Error"), message: .localized("Legacy Ksign certificate file (.ksign) is unsupported from v1.5.1, please refer to use .p12 and .mobileprovision instead."))
             }
 		}
@@ -97,6 +108,7 @@ class AppDelegate: NSObject, UIApplicationDelegate {
         _clean()
         
         _configureLocalInstallDefault()
+        Storage.shared.migrateCertificatePasswords()
         _addDefaultCertificates()
         return true
     }
@@ -159,7 +171,7 @@ class AppDelegate: NSObject, UIApplicationDelegate {
 
         // Preserve the selected mode on devices that already migrated.
         if !defaults.bool(forKey: ShrubInstallKey.migrationV2) {
-            defaults.set(ShrubInstallMode.automatic.rawValue, forKey: ShrubInstallKey.mode)
+            defaults.set(ShrubInstallMode.localServer.rawValue, forKey: ShrubInstallKey.mode)
             defaults.set(false, forKey: ShrubInstallKey.allowLocalNetwork)
             defaults.set(true, forKey: ShrubInstallKey.migrationV2)
         }

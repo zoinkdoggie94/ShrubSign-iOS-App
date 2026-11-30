@@ -68,7 +68,10 @@ struct LibraryView: View {
     var body: some View {
 		NBNavigationView(.localized("Library")) {
 			VStack(spacing: 0) {
-				Picker("", selection: $_selectedTab) {
+				Picker("", selection: Binding(get: { _selectedTab }, set: { tab in
+                    _selectedApps.removeAll()
+                    _selectedTab = tab
+                })) {
 					Text(.localized("Downloaded Apps")).tag(0)
 					Text(.localized("Signed Apps")).tag(1)
 				}
@@ -116,23 +119,25 @@ struct LibraryView: View {
 			}
 			.searchable(text: $_searchText, placement: .platform())
             .overlay {
-                if
-                    _filteredSignedApps.isEmpty,
-                    _filteredImportedApps.isEmpty
-                {
-                    if #available(iOS 17, *) {
-                        ContentUnavailableView {
-                            Label(.localized("No Apps"), systemImage: "questionmark.app.fill")
-                        } description: {
-                            Text(.localized("Get started by importing your first IPA file."))
-                        } actions: {
-                            Menu {
-                                _importActions()
-                            } label: {
-                                Text("Import").bg()
-                            }
+                let signed = _selectedTab == 1
+                let searching = !_searchText.isEmpty
+                if signed ? _filteredSignedApps.isEmpty : _filteredImportedApps.isEmpty {
+                    VStack(spacing: 10) {
+                        Image(systemName: searching ? "magnifyingglass" : "square.grid.2x2")
+                            .font(.title).foregroundStyle(.secondary)
+                        Text(searching ? "No matching apps" : signed ? "No signed apps" : "No downloaded apps")
+                            .font(.headline)
+                        if searching {
+                            Button("Clear search") { _searchText = "" }
+                        } else if signed {
+                            Text("Sign an app from Downloaded Apps to see it here.")
+                                .font(.subheadline).foregroundStyle(.secondary)
+                        } else {
+                            Menu("Import") { _importActions() }
                         }
                     }
+                    .multilineTextAlignment(.center)
+                    .padding(20)
                 }
             }
 			.toolbar {
@@ -186,7 +191,8 @@ struct LibraryView: View {
 			.fullScreenCover(item: $_selectedSigningAppPresenting, onDismiss: {
                 guard let pending = _pendingSignedInstall else { return }
                 _pendingSignedInstall = nil
-                _selectedTab = 1
+                _selectedApps.removeAll()
+                    _selectedTab = 1
                 _selectedInstallAppPresenting = pending
             }) { app in
 				SigningView(app: app.base, signAndInstall: app.signAndInstall) { signed in
@@ -205,7 +211,8 @@ struct LibraryView: View {
 				})
 				.compatNavigationTransition(id: _selectedApps.joined(separator: ","), ns: _namespace)
 				.onReceive(NotificationCenter.default.publisher(for: NSNotification.Name("ksign.bulkSigningFinished"))) { notification in
-					_selectedTab = 1
+					_selectedApps.removeAll()
+                    _selectedTab = 1
 				}
 			}
             .sheet(isPresented: $_isBulkInstallingPresenting, onDismiss: { _bulkInstallApps = [] }) {
@@ -261,7 +268,7 @@ extension LibraryView {
     private func _installPresentation<Content: View>(@ViewBuilder content: () -> Content) -> some View {
         if #available(iOS 18, *), horizontalSizeClass == .regular {
             content()
-                .presentationSizing(.fitted)
+                .presentationSizing(.form.fitted(horizontal: false, vertical: true))
                 .presentationDragIndicator(.hidden)
         } else {
             content()
