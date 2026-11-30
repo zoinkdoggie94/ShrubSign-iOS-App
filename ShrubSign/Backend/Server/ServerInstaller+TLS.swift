@@ -28,7 +28,6 @@ extension ServerInstaller {
         app.http.server.configuration.hostname = bindingAddress
         app.http.server.configuration.tcpNoDelay = true
         app.http.server.configuration.address = .hostname(bindingAddress, port: port)
-        app.http.server.configuration.port = port
         app.routes.defaultMaxBodySize = "128mb"
         app.routes.caseInsensitive = false
 

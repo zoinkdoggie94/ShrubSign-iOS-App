@@ -204,6 +204,18 @@ struct FileRow: View {
             }
         }
         
+        if file.fileExtension?.lowercased() == "shrubsign" {
+            Button("Import Certificate", systemImage: "key") {
+                FR.importCertificateDocument(file.url) { error in
+                    if let error {
+                        UIAlertController.showAlertWithOk(title: "Import failed", message: error.localizedDescription)
+                    } else {
+                        UIAlertController.showAlertWithOk(title: "Certificate imported", message: "This signing identity is now available in Certificates.")
+                    }
+                }
+            }
+        }
+
         if file.isShrubSignFile {
             Button {
                 UIAlertController.showAlertWithOk(title: "?", message: .localized("Legacy Ksign certificate file (.ksign) is unsupported from v1.5.1, please refer to use .p12 and .mobileprovision instead."))

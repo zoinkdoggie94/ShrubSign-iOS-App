@@ -293,26 +293,26 @@ struct InstallPreviewView: View {
     private func handle(_ status: InstallerStatusViewModel.InstallerStatus) {
         guard recordID != nil else { return }
         switch status {
-        case .sendingPayload:
+        case .sendingPayload, .installing:
             showsInstallBrowser = false
-            if isServerInstall, !payloadRequested {
-                payloadRequested = true
-                lastProgressAt = ProcessInfo.processInfo.systemUptime
+            if case .installing = status {
+                stage = .installing
+            } else if case .installing = stage {
+                return
+            } else {
+                stage = .transferring
             }
-            if case .waitingForApproval = stage { stage = .transferring }
-            if !isServerInstall { stage = .transferring }
-            if isServerInstall, progressTask == nil {
-                installer.keepServerAliveDuringInstall()
-                startWatchdog(seconds: 600, waitingForApproval: false)
-                pollProgress()
-            }
-        case .installing:
-            stage = .installing
             if isServerInstall {
-                lastProgressAt = ProcessInfo.processInfo.systemUptime
-                installProgressStale = false
+                if !payloadRequested {
+                    payloadRequested = true
+                    lastProgressAt = ProcessInfo.processInfo.systemUptime
+                }
+                if progressTask == nil {
+                    installer.keepServerAliveDuringInstall()
+                    startWatchdog(seconds: 600, waitingForApproval: false)
+                    pollProgress()
+                }
             }
-            if isServerInstall { startWatchdog(seconds: 300, waitingForApproval: false) }
         case .completed(let result):
             switch result {
             case .success: finish(nil)
@@ -479,8 +479,10 @@ struct InstallPreviewView: View {
 
     private func retry(inSafari: Bool = false) {
         if let recordID {
-            ShrubSigningCenter.shared.finish(id: recordID, error: ShrubInstallError.installSheetClosed,
-                                             unconfirmed: payloadRequested)
+            if !isInstallUnconfirmed {
+                ShrubSigningCenter.shared.finish(id: recordID, error: ShrubInstallError.installSheetClosed,
+                                                 unconfirmed: payloadRequested)
+            }
             self.recordID = nil
         }
         stopMonitoring()
@@ -535,7 +537,7 @@ struct InstallPreviewView: View {
                     if checkInstalled() { return }
                     if !registrationOnly,
                        let raw = UIApplication.installProgress(for: bundleID, makeSynchronous: false),
-                       raw.isFinite, raw > viewModel.installProgress {
+                       raw.isFinite, raw > viewModel.installProgress, raw - viewModel.installProgress >= 0.01 || raw >= 1 {
                         viewModel.installProgress = min(raw, 1)
                         lastProgressAt = now
                         installProgressStale = false
@@ -589,6 +591,7 @@ struct InstallPreviewView: View {
             if unconfirmed && payloadRequested { pollProgress(registrationOnly: true) }
         } else {
             stage = .completed
+            if isServerInstall { installer.stopServers() }
             onFinished?(nil)
         }
     }

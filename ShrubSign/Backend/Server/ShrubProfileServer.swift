@@ -38,6 +38,8 @@ final class ShrubProfileServer {
     /// URL Safari should open.
     @discardableResult
     func start() throws -> URL {
+        guard PersonalSSL.hasDeviceLocalIdentity else { throw ShrubInstallError.profileMissing }
+
         if _backgroundTask == .invalid {
             _backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "ShrubSignTrustProfile") { [weak self] in
                 self?.endBackgroundTask()
@@ -48,45 +50,36 @@ final class ShrubProfileServer {
             return existing
         }
 
-        guard PersonalSSL.hasCredentials else { throw ShrubInstallError.profileMissing }
-        guard PersonalSSL.profileURL != nil else { throw ShrubInstallError.profileMissing }
-
-        var lastError: Error?
-        for _ in 0..<6 {
-            let candidate = Int.random(in: 4020...8020)
-            let app = ServerInstaller.setupApp(port: candidate, loopbackOnly: true)
-            do {
-                app.get("profile.mobileconfig") { _ -> Response in
-                    guard let fileURL = PersonalSSL.profileURL,
-                          let data = try? Data(contentsOf: fileURL) else {
-                        return Response(status: .notFound)
-                    }
-                    return Response(status: .ok, headers: [
-                        "Content-Type": "application/x-apple-aspen-config",
-                        "Content-Disposition": "attachment; filename=\"ShrubSign-Local-Trust.mobileconfig\"",
-                        "Cache-Control": "no-store"
-                    ], body: .init(data: data))
+        let app = ServerInstaller.setupApp(port: 0, loopbackOnly: true)
+        do {
+            app.get("profile.mobileconfig") { _ -> Response in
+                guard let fileURL = PersonalSSL.profileURL,
+                      let data = try? Data(contentsOf: fileURL) else {
+                    return Response(status: .notFound)
                 }
-
-                app.get("health") { _ -> Response in
-                    Response(status: .ok, body: .init(string: "ok"))
-                }
-
-                try app.server.start()
-                _server = app
-                port = candidate
-                scheduleStop()
-                if let started = url { return started }
-            } catch {
-                lastError = error
-                app.shutdown()
-                _server = nil
-                port = 0
+                return Response(status: .ok, headers: [
+                    "Content-Type": "application/x-apple-aspen-config",
+                    "Content-Disposition": "attachment; filename=\"ShrubSign-Local-Trust.mobileconfig\"",
+                    "Cache-Control": "no-store"
+                ], body: .init(data: data))
             }
-        }
 
-        endBackgroundTask()
-        throw lastError ?? ShrubInstallError.localServerUnavailable
+            try app.server.start()
+            guard let boundPort = app.http.server.shared.localAddress?.port, boundPort > 0 else {
+                throw ShrubInstallError.localServerUnavailable
+            }
+            port = boundPort
+            guard let started = url else { throw ShrubInstallError.localServerUnavailable }
+            _server = app
+            scheduleStop()
+            return started
+        } catch {
+            app.server.shutdown()
+            app.shutdown()
+            port = 0
+            endBackgroundTask()
+            throw error
+        }
     }
 
     func stop() {
@@ -113,7 +106,7 @@ final class ShrubProfileServer {
             self?.stop()
         }
         _stopWorkItem = item
-        DispatchQueue.main.asyncAfter(deadline: .now() + 900, execute: item)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 180, execute: item)
     }
 
 }

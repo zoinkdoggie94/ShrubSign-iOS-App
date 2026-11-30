@@ -49,6 +49,12 @@ struct ServerView: View {
                     )
                 }
 
+                if let profile = PersonalSSL.profileURL {
+                    ShareLink(item: profile) {
+                        Label("Share trust profile", systemImage: "square.and.arrow.up")
+                    }
+                }
+
                 Button {
                     _readiness.openTrustSettings()
                 } label: {

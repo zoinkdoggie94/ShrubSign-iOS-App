@@ -95,20 +95,19 @@ class ServerInstaller: Identifiable, ObservableObject {
     private func _startServer(secure: Bool) throws -> (Application, Int) {
         let tls = secure ? try Self.tls() : nil
         if secure, tls == nil { throw ShrubInstallError.secureServerUnavailable }
-        var lastError: Error?
-        for _ in 0..<6 {
-            let port = Int.random(in: 4000...8000)
-            let server = Self.setupApp(port: port, tls: tls, loopbackOnly: secure)
-            _configureRoutes(server, secure: secure)
-            do {
-                try server.server.start()
-                return (server, port)
-            } catch {
-                server.shutdown()
-                lastError = error
+        let server = Self.setupApp(port: 0, tls: tls, loopbackOnly: secure)
+        _configureRoutes(server, secure: secure)
+        do {
+            try server.server.start()
+            guard let port = server.http.server.shared.localAddress?.port, port > 0 else {
+                throw ShrubInstallError.localServerUnavailable
             }
+            return (server, port)
+        } catch {
+            server.server.shutdown()
+            server.shutdown()
+            throw error
         }
-        throw lastError ?? ShrubInstallError.localServerUnavailable
     }
 
     // MARK: - Keep alive
@@ -129,6 +128,23 @@ class ServerInstaller: Identifiable, ObservableObject {
         _releaseTask?.cancel()
         _releaseTask = nil
         Self.activeInstallers.removeValue(forKey: id)
+    }
+
+    @MainActor
+    func stopServers() {
+        invalidateAttempt()
+        stopKeepingAlive()
+        let servers = [_server, _secureServer].compactMap { $0 }
+        _server = nil
+        _secureServer = nil
+        port = 0
+        securePort = 0
+        DispatchQueue.global(qos: .utility).async {
+            for server in servers {
+                server.server.shutdown()
+                server.shutdown()
+            }
+        }
     }
 
     // MARK: - Hand-off
@@ -183,6 +199,7 @@ class ServerInstaller: Identifiable, ObservableObject {
             await server.server.shutdown()
             try await server.asyncShutdown()
         }
+        try Task.checkCancellation()
         let (server, listenPort) = try _startServer(secure: true)
         _secureServer = server
         securePort = listenPort

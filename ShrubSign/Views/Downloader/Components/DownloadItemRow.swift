@@ -72,10 +72,17 @@ struct DownloadItemRow: View {
                 Button {
                     deleteItem(item)
                 } label: {
-                    ProgressView(value: item.progress)
-                        .progressViewStyle(.circular)
-                        .frame(width: 44, height: 44)
-                        .overlay { Image(systemName: "stop.fill").font(.caption2) }
+                    ZStack {
+                        Circle().stroke(.quaternary, lineWidth: 2)
+                        Circle()
+                            .trim(from: 0, to: item.progress)
+                            .stroke(Color.accentColor, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                            .rotationEffect(.degrees(-90))
+                        Image(systemName: "stop.fill").font(.caption2)
+                    }
+                    .frame(width: 30, height: 30)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.borderless)
                 .accessibilityLabel("Cancel download")

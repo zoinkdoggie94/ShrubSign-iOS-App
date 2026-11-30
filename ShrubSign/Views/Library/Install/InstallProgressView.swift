@@ -22,7 +22,8 @@ struct InstallProgressView: View {
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(app.name ?? "Unnamed IPA")
-                        .font(.title3.weight(.semibold))
+                        .font(.headline)
+                        .lineLimit(2)
                     Text(status)
                         .font(.subheadline)
                         .foregroundStyle(tint)

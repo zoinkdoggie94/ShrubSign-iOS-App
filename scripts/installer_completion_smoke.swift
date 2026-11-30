@@ -14,6 +14,8 @@ struct InstallerCompletionSmoke {
         precondition(versionHidden.confirmsInstall(expectedBuild: "3", previous: previous, wasAbsent: false))
         precondition(pathHidden.confirmsInstall(expectedBuild: "3", previous: nil, wasAbsent: true))
         precondition(!previous.confirmsInstall(expectedBuild: "3", previous: previous, wasAbsent: false))
+        precondition(previous.confirmsInstall(expectedBuild: "3", previous: previous, wasAbsent: false, registrationReappeared: true))
+        precondition(!previous.confirmsInstall(expectedBuild: "4", previous: previous, wasAbsent: false, registrationReappeared: true))
         precondition(!reinstalled.confirmsInstall(expectedBuild: "4", previous: previous, wasAbsent: false))
         precondition(!reinstalled.confirmsInstall(expectedBuild: "3", previous: nil, wasAbsent: false))
         precondition(!pathHidden.confirmsInstall(expectedBuild: "3", previous: previous, wasAbsent: false))

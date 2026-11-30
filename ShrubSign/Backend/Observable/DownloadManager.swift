@@ -267,7 +267,8 @@ extension DownloadManager: URLSessionDownloadDelegate {
             fail(download, message: "The server returned a non-IPA file. Check the download URL.")
             return
         }
-        let downloadDir: URL = OptionsManager.shared.options.saveAppStoreDownloadsToDownloadsFolder
+        let keepDownload = OptionsManager.shared.options.saveAppStoreDownloadsToDownloadsFolder
+        let downloadDir: URL = keepDownload
             ? URL.documentsDirectory.appendingPathComponent("Downloads")
             : FileManager.default.temporaryDirectory.appendingPathComponent("FeatherDownloads", isDirectory: true)
         do {
@@ -283,7 +284,9 @@ extension DownloadManager: URLSessionDownloadDelegate {
                 )
             }
             try FileManager.default.moveItem(at: location, to: destination)
-            handlePachageFile(url: destination, dl: download) { error in
+            let downloadedFile = destination
+            handlePachageFile(url: downloadedFile, dl: download) { error in
+                if !keepDownload { try? FileManager.default.removeItem(at: downloadedFile) }
                 if let error { self.fail(download, message: "IPA import failed: \(error.localizedDescription)") }
             }
         } catch {
