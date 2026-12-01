@@ -1,6 +1,6 @@
 import Foundation
 
-public struct InstalledApplication {
+public struct InstalledApplication: Sendable {
     public let bundlePath: String?
     public let buildVersion: String?
     public let registrationDate: Date?

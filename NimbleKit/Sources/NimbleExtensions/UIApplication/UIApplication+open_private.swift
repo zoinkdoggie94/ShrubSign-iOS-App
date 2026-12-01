@@ -5,6 +5,7 @@
 //  Created by samara on 21.04.2025.
 //
 
+import Foundation
 import UIKit.UIApplication
 import ObjectiveC
 
@@ -99,7 +100,7 @@ extension UIApplication {
         return observer
     }
 
-    fileprivate static func appRegistration(from proxy: NSObject, knownInstalled: Bool?) -> InstalledApplication? {
+    nonisolated fileprivate static func appRegistration(from proxy: NSObject, knownInstalled: Bool?) -> InstalledApplication? {
         let installed = proxy.applicationFlag("isInstalled") ?? knownInstalled
         let isPlaceholder = proxy.applicationFlag("isPlaceholder")
         guard installed != false, isPlaceholder != true,
@@ -121,6 +122,7 @@ extension UIApplication {
 
 private typealias WorkspaceObservationMethod = @convention(c) (NSObject, Selector, NSObject) -> Void
 
+@MainActor
 public final class ApplicationInstallObservation: NSObject {
     private var workspace: NSObject?
     private let identifier: String
@@ -140,15 +142,15 @@ public final class ApplicationInstallObservation: NSObject {
     }
 
     @objc(applicationsDidInstall:)
-    private func applicationsDidInstall(_ applications: NSArray) {
+    nonisolated private func applicationsDidInstall(_ applications: NSArray) {
         for case let proxy as NSObject in applications {
             let bundleID: String? = proxy.applicationValue("bundleIdentifier") ?? proxy.applicationValue("applicationIdentifier")
             guard bundleID == identifier else { continue }
-            Task { @MainActor in
-                guard workspace != nil else { return }
-                let registration = UIApplication.appRegistration(from: proxy, knownInstalled: true)
-                    ?? UIApplication.installedApplication(identifier)
-                if let registration { onInstall(registration) }
+            let eventRegistration = UIApplication.appRegistration(from: proxy, knownInstalled: true)
+            Task { @MainActor [weak self] in
+                guard let self, self.workspace != nil else { return }
+                let registration = eventRegistration ?? UIApplication.installedApplication(self.identifier)
+                if let registration { self.onInstall(registration) }
             }
         }
     }
