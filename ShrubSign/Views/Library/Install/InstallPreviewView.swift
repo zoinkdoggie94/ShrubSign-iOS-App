@@ -27,8 +27,11 @@ struct InstallPreviewView: View {
     @State private var watchdog: Task<Void, Never>?
     @State private var wasInstalled: Bool?
     @State private var previousRegistration: InstalledApplication?
+    @State private var installObservation: ApplicationInstallObservation?
+    @State private var handoffDate: Date?
     @State private var lastProgressAt: TimeInterval?
     @State private var installProgressStale = false
+    @State private var verificationDelayed = false
     @State private var payloadRequested = false
     @State private var confirmManualCompletion = false
     @State private var started = false
@@ -75,7 +78,7 @@ struct InstallPreviewView: View {
                 content.fixedSize(horizontal: false, vertical: true)
             }
         }
-        .frame(idealWidth: 440)
+        .frame(idealWidth: 360)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: statusKey)
         .sheet(isPresented: $showsInstallBrowser) {
             if let installPage {
@@ -109,7 +112,7 @@ struct InstallPreviewView: View {
                 ShrubInstallReadiness.shared.refresh()
                 if PersonalSSL.isTrusted() { profileMessage = "Local profile trusted. Tap Try again to continue." }
             } else if handedOff, recordID != nil {
-                _ = checkInstalled()
+                if !checkInstalled() { updateVerificationStatus() }
             }
         }
         .onAppear {
@@ -122,24 +125,8 @@ struct InstallPreviewView: View {
 
     private var content: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .center, spacing: 10) {
-                Text(isSharing ? "Export IPA" : "Install app")
-                    .font(.headline)
-                    .accessibilityAddTraits(.isHeader)
-                Spacer(minLength: 0)
-                if onFinished == nil {
-                    Button {
-                        dismiss()
-                    } label: {
-                        Label("Close", systemImage: "xmark")
-                            .labelStyle(.iconOnly)
-                    }
-                    .buttonStyle(.bordered)
-                    .buttonBorderShape(.capsule)
-                }
-            }
             InstallProgressView(app: app, status: status, detail: detail, progress: progress, tint: tint,
-                                showsActivity: showsActivity)
+                                showsActivity: showsActivity, onClose: onFinished == nil ? { dismiss() } : nil)
             if case .issue(let error, _) = stage {
                 recovery(error)
             } else if case .waitingForApproval = stage, !showsInstallBrowser {
@@ -160,19 +147,21 @@ struct InstallPreviewView: View {
                     .buttonStyle(.bordered)
                 }
             } else if case .completed = stage, onFinished == nil {
-                HStack {
+                HStack(spacing: 10) {
+                    Button("Done") { dismiss() }
+                        .buttonStyle(.borderedProminent)
                     if let shareURL {
                         ShareLink(item: shareURL)
-                            .buttonStyle(.borderedProminent)
+                            .buttonStyle(.bordered)
                     }
-                    Button("Done") { dismiss() }
-                        .buttonStyle(.bordered)
                 }
+            } else if verificationDelayed {
+                Button("Check again") { _ = checkInstalled() }
+                    .buttonStyle(.bordered)
             }
         }
         .padding(20)
-        .frame(maxWidth: 460)
-        .frame(maxWidth: .infinity)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var statusKey: Int {
@@ -180,7 +169,7 @@ struct InstallPreviewView: View {
         case .packaging: return 0
         case .preparing: return 1
         case .waitingForApproval: return 2
-        case .transferring, .installing: return installProgressStale ? 4 : 3
+        case .transferring, .installing: return verificationDelayed ? 7 : installProgressStale ? 4 : 3
         case .completed: return 5
         case .issue: return 6
         }
@@ -191,8 +180,12 @@ struct InstallPreviewView: View {
         case .packaging: return "Packaging IPA"
         case .preparing: return "Checking install connection"
         case .waitingForApproval: return "Waiting for iOS approval"
-        case .transferring: return installProgressStale ? "Checking installation" : "Sending app to iOS"
-        case .installing: return installProgressStale ? "Checking installation" : "Installing in iOS"
+        case .transferring:
+            if verificationDelayed { return "Install status unconfirmed" }
+            return installProgressStale ? "Checking installation…" : "Sending app to iOS…"
+        case .installing:
+            if verificationDelayed { return "Install status unconfirmed" }
+            return isServerInstall ? "Checking installation…" : "Installing…"
         case .completed: return isSharing ? "Exported" : "Installed"
         case .issue(_, let unconfirmed): return unconfirmed ? "Install unconfirmed" : "Installation failed"
         }
@@ -201,12 +194,9 @@ struct InstallPreviewView: View {
     private var detail: LocalizedStringKey? {
         switch stage {
         case .waitingForApproval: return "Tap Install and confirm the iOS prompt."
-        case .transferring where installProgressStale:
-            return "Waiting for iOS to register the app."
-        case .transferring: return isServerInstall ? "Keep ShrubSign open while the IPA transfers." : nil
-        case .installing where installProgressStale:
-            return "Waiting for iOS to register the app."
-        case .installing: return isServerInstall ? "iOS is finishing the installation." : nil
+        case .transferring, .installing:
+            if verificationDelayed { return "The app may already be on your Home Screen." }
+            return nil
         default: return nil
         }
     }
@@ -229,7 +219,8 @@ struct InstallPreviewView: View {
     private var showsActivity: Bool {
         switch stage {
         case .completed, .issue: return false
-        default: return true
+        case .waitingForApproval: return openingSystemPrompt || openingSafari
+        default: return !verificationDelayed
         }
     }
 
@@ -237,7 +228,7 @@ struct InstallPreviewView: View {
         switch stage {
         case .completed: return .green
         case .issue(_, let unconfirmed): return unconfirmed ? .orange : .red
-        default: return .accentColor
+        default: return verificationDelayed ? .orange : .secondary
         }
     }
 
@@ -403,9 +394,6 @@ struct InstallPreviewView: View {
             return
         }
 
-        let bundleID = app.identifier?.trimmingCharacters(in: .whitespacesAndNewlines)
-        wasInstalled = bundleID.flatMap { UIApplication.appIsInstalled($0) }
-        previousRegistration = bundleID.flatMap { UIApplication.installedApplication($0, knownInstalled: wasInstalled) }
         stage = .preparing
         let page = try await installer.prepareInstallHandoff(mode: mode)
         try Task.checkCancellation()
@@ -437,6 +425,20 @@ struct InstallPreviewView: View {
     }
 
     private func startHandoffBackgroundWork() {
+        if handoffDate == nil, let recordID,
+           let bundleID = app.identifier?.trimmingCharacters(in: .whitespacesAndNewlines), !bundleID.isEmpty {
+            wasInstalled = UIApplication.appIsInstalled(bundleID)
+            previousRegistration = UIApplication.installedApplication(bundleID, knownInstalled: wasInstalled)
+            if previousRegistration != nil { wasInstalled = true }
+            handoffDate = Date()
+            installObservation = UIApplication.observeApplicationInstalls(for: bundleID) { registration in
+                guard self.recordID == recordID, payloadRequested || installer.hasPayloadRequest,
+                      registration.confirmsInstall(expectedBuild: installer.buildVersion, previous: previousRegistration,
+                                                   wasAbsent: false, receivedInstallEvent: true) else { return }
+                payloadRequested = true
+                finish(nil)
+            }
+        }
         BackgroundAudioManager.shared.start(installation: installer.id)
         beginBackgroundTask()
     }
@@ -496,6 +498,8 @@ struct InstallPreviewView: View {
         requestedSystemPrompt = false
         sawRegistrationDisappear = false
         installProgressStale = false
+        verificationDelayed = false
+        handoffDate = nil
         lastProgressAt = nil
         viewModel.installProgress = 0
         viewModel.uploadProgress = 0
@@ -533,25 +537,33 @@ struct InstallPreviewView: View {
             let deadline = ProcessInfo.processInfo.systemUptime + 90
             while !Task.isCancelled {
                 let now = ProcessInfo.processInfo.systemUptime
-                if scenePhase == .active {
-                    if checkInstalled() { return }
-                    if !registrationOnly,
+                if checkInstalled() { return }
+                if !registrationOnly {
+                    if scenePhase == .active,
                        let raw = UIApplication.installProgress(for: bundleID, makeSynchronous: false),
-                       raw.isFinite, raw > viewModel.installProgress, raw - viewModel.installProgress >= 0.01 || raw >= 1 {
+                       raw.isFinite, raw > viewModel.installProgress,
+                       raw - viewModel.installProgress >= 0.01 || raw >= 1 {
                         viewModel.installProgress = min(raw, 1)
                         lastProgressAt = now
-                        installProgressStale = false
                     }
-                    if !installProgressStale, let lastProgressAt, now - lastProgressAt >= 8 {
-                        installProgressStale = true
-                    }
+                    updateVerificationStatus()
                 }
                 if registrationOnly && now >= deadline { return }
-                let interval: UInt64 = registrationOnly || scenePhase != .active ? 5 : installProgressStale ? 2 : 1
+                let interval: UInt64 = registrationOnly || verificationDelayed || scenePhase != .active ? 4 : 1
                 do { try await Task.sleep(nanoseconds: interval * 1_000_000_000) }
                 catch { return }
             }
         }
+    }
+
+    private func updateVerificationStatus() {
+        guard let activity = lastProgressAt else { return }
+        let latest = max(activity, installer.lastPayloadActivity ?? activity)
+        let idleTime = ProcessInfo.processInfo.systemUptime - latest
+        let stale = idleTime >= 5
+        let delayed = idleTime >= 15
+        if installProgressStale != stale { installProgressStale = stale }
+        if verificationDelayed != delayed { verificationDelayed = delayed }
     }
 
     @discardableResult
@@ -561,13 +573,15 @@ struct InstallPreviewView: View {
         payloadRequested = true
 
         let installed = UIApplication.appIsInstalled(bundleID)
-        if wasInstalled == true && installed == false {
+        let registered = UIApplication.installedApplication(bundleID, knownInstalled: installed)
+        if wasInstalled == true && installed == false && registered == nil {
             sawRegistrationDisappear = true
         }
-        guard let registered = UIApplication.installedApplication(bundleID, knownInstalled: installed),
+        guard let registered,
               registered.confirmsInstall(expectedBuild: installer.buildVersion,
                                          previous: previousRegistration, wasAbsent: wasInstalled == false,
-                                         registrationReappeared: sawRegistrationDisappear) else { return false }
+                                         registrationReappeared: sawRegistrationDisappear,
+                                         handoffDate: handoffDate) else { return false }
 
         finish(nil)
         return true
@@ -591,7 +605,10 @@ struct InstallPreviewView: View {
             if unconfirmed && payloadRequested { pollProgress(registrationOnly: true) }
         } else {
             stage = .completed
-            if isServerInstall { installer.stopServers() }
+            if isServerInstall {
+                handedOff = false
+                installer.stopServers()
+            }
             onFinished?(nil)
         }
     }
@@ -605,6 +622,10 @@ struct InstallPreviewView: View {
         watchdog = nil
         progressTask?.cancel()
         progressTask = nil
+        if recordID == nil {
+            installObservation?.cancel()
+            installObservation = nil
+        }
         endBackgroundTask()
         BackgroundAudioManager.shared.stop(installation: installer.id)
         if handedOff && payloadRequested {

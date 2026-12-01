@@ -35,6 +35,7 @@ class ServerInstaller: Identifiable, ObservableObject {
         let package: URL
         var html: String?
         var payloadRequested = false
+        var lastPayloadActivity: TimeInterval?
     }
     private let _attemptLock = NSLock()
     private var _attempt: Attempt?
@@ -310,6 +311,12 @@ class ServerInstaller: Identifiable, ObservableObject {
         return _attempt?.payloadRequested == true
     }
 
+    var lastPayloadActivity: TimeInterval? {
+        _attemptLock.lock()
+        defer { _attemptLock.unlock() }
+        return _attempt?.lastPayloadActivity
+    }
+
     private func _setAttempt(_ attempt: Attempt?) {
         _attemptLock.lock()
         defer { _attemptLock.unlock() }
@@ -323,10 +330,12 @@ class ServerInstaller: Identifiable, ObservableObject {
         return _attempt
     }
 
-    private func _markPayloadRequested(_ token: UUID) {
+    private func _recordPayloadActivity(_ token: UUID, started: Bool) {
         _attemptLock.lock()
         defer { _attemptLock.unlock() }
-        if _attempt?.id == token { _attempt?.payloadRequested = true }
+        guard _attempt?.id == token else { return }
+        if started { _attempt?.payloadRequested = true }
+        _attempt?.lastPayloadActivity = ProcessInfo.processInfo.systemUptime
     }
 
     private func _configureRoutes(_ server: Application, secure: Bool) {
@@ -346,12 +355,14 @@ class ServerInstaller: Identifiable, ObservableObject {
             case "/payload.ipa" where attempt.html != nil:
                 let shouldReportDownload = !attempt.payloadRequested
                 let response = req.fileio.streamFile(at: attempt.package.path) { [weak self] result in
-                    if case .success = result, req.method == .GET, !req.headers.contains(name: .range) {
+                    guard case .success = result, req.method == .GET else { return }
+                    self?._recordPayloadActivity(token, started: false)
+                    if !req.headers.contains(name: .range) {
                         self?._updateStatus(.installing, token: token)
                     }
                 }
                 if req.method == .GET, response.status == .ok || response.status == .partialContent {
-                    self._markPayloadRequested(token)
+                    self._recordPayloadActivity(token, started: true)
                     if shouldReportDownload { self._updateStatus(.sendingPayload, token: token) }
                 }
                 response.headers.replaceOrAdd(name: .cacheControl, value: "no-store")

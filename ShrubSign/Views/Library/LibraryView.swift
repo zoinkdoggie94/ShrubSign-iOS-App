@@ -12,6 +12,7 @@ import NimbleViews
 // MARK: - View
 struct LibraryView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.dynamicTypeSize) private var dynamicType
 	@StateObject var downloadManager = DownloadManager.shared
 	
 	@State private var _selectedInfoAppPresenting: AnyApp?
@@ -267,9 +268,14 @@ extension LibraryView {
     @ViewBuilder
     private func _installPresentation<Content: View>(@ViewBuilder content: () -> Content) -> some View {
         if #available(iOS 18, *), horizontalSizeClass == .regular {
-            content()
-                .presentationSizing(.form.fitted(horizontal: false, vertical: true))
-                .presentationDragIndicator(.hidden)
+            if dynamicType.isAccessibilitySize {
+                content().presentationSizing(.form)
+            } else {
+                content()
+                    .frame(width: 360)
+                    .presentationSizing(.fitted)
+                    .presentationDragIndicator(.hidden)
+            }
         } else {
             content()
                 .presentationDetents([.medium, .large])

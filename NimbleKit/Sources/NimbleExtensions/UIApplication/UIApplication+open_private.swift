@@ -76,28 +76,39 @@ extension UIApplication {
     /// A registered application, excluding the placeholder shown during installation.
     static public func installedApplication(_ identifier: String, knownInstalled: Bool? = nil) -> InstalledApplication? {
         let installed = knownInstalled ?? appIsInstalled(identifier)
-        guard installed != false else { return nil }
         let selector = NSSelectorFromString("applicationProxyForIdentifier:")
         guard let proxyClass = NSClassFromString("LSApplicationProxy") as? NSObject.Type,
               class_getClassMethod(proxyClass, selector) != nil,
               let proxy = proxyClass.perform(selector, with: identifier)?.takeUnretainedValue() as? NSObject else {
             return nil
         }
+        return appRegistration(from: proxy, knownInstalled: installed)
+    }
 
-        let placeholder = NSSelectorFromString("isPlaceholder")
-        if proxy.responds(to: placeholder), let method = proxy.method(for: placeholder) {
-            typealias IsPlaceholder = @convention(c) (NSObject, Selector) -> Bool
-            guard !unsafeBitCast(method, to: IsPlaceholder.self)(proxy, placeholder) else { return nil }
-        } else {
-            guard installed == true else { return nil }
-        }
+    static public func observeApplicationInstalls(
+        for identifier: String,
+        onInstall: @escaping @MainActor (InstalledApplication) -> Void
+    ) -> ApplicationInstallObservation? {
+        let add = NSSelectorFromString("addObserver:")
+        let remove = NSSelectorFromString("removeObserver:")
+        guard let workspace = installWorkspace(), workspace.responds(to: add),
+              workspace.responds(to: remove) else { return nil }
+        let observer = ApplicationInstallObservation(workspace: workspace, identifier: identifier, onInstall: onInstall)
+        guard let method = workspace.method(for: add) else { return nil }
+        unsafeBitCast(method, to: WorkspaceObservationMethod.self)(workspace, add, observer)
+        return observer
+    }
 
-        let bundleURL = NSSelectorFromString("bundleURL")
-        let version = NSSelectorFromString("bundleVersion")
-        let url = proxy.responds(to: bundleURL) ? proxy.perform(bundleURL)?.takeUnretainedValue() as? URL : nil
-        let build = proxy.responds(to: version) ? proxy.perform(version)?.takeUnretainedValue() as? String : nil
-        guard installed == true || url?.isFileURL == true || build != nil else { return nil }
-        return InstalledApplication(bundlePath: url?.standardizedFileURL.path, buildVersion: build)
+    fileprivate static func appRegistration(from proxy: NSObject, knownInstalled: Bool?) -> InstalledApplication? {
+        let installed = proxy.applicationFlag("isInstalled") ?? knownInstalled
+        let isPlaceholder = proxy.applicationFlag("isPlaceholder")
+        guard installed != false, isPlaceholder != true,
+              installed == true || isPlaceholder == false else { return nil }
+        let url: URL? = proxy.applicationValue("bundleURL")
+        let build: String? = proxy.applicationValue("bundleVersion")
+        let date: Date? = proxy.applicationValue("registeredDate")
+        guard installed == true || url?.isFileURL == true || build != nil || date != nil else { return nil }
+        return InstalledApplication(bundlePath: url?.standardizedFileURL.path, buildVersion: build, registrationDate: date)
     }
 
     private static func installWorkspace() -> NSObject? {
@@ -105,5 +116,55 @@ extension UIApplication {
         guard let workspaceClass = NSClassFromString("LSApplicationWorkspace") as? NSObject.Type,
               class_getClassMethod(workspaceClass, selector) != nil else { return nil }
         return workspaceClass.perform(selector)?.takeUnretainedValue() as? NSObject
+    }
+}
+
+private typealias WorkspaceObservationMethod = @convention(c) (NSObject, Selector, NSObject) -> Void
+
+public final class ApplicationInstallObservation: NSObject {
+    private var workspace: NSObject?
+    private let identifier: String
+    private let onInstall: @MainActor (InstalledApplication) -> Void
+
+    fileprivate init(workspace: NSObject, identifier: String, onInstall: @escaping @MainActor (InstalledApplication) -> Void) {
+        self.workspace = workspace
+        self.identifier = identifier
+        self.onInstall = onInstall
+    }
+
+    public func cancel() {
+        let selector = NSSelectorFromString("removeObserver:")
+        guard let workspace, let method = workspace.method(for: selector) else { return }
+        self.workspace = nil
+        unsafeBitCast(method, to: WorkspaceObservationMethod.self)(workspace, selector, self)
+    }
+
+    @objc(applicationsDidInstall:)
+    private func applicationsDidInstall(_ applications: NSArray) {
+        for case let proxy as NSObject in applications {
+            let bundleID: String? = proxy.applicationValue("bundleIdentifier") ?? proxy.applicationValue("applicationIdentifier")
+            guard bundleID == identifier else { continue }
+            Task { @MainActor in
+                guard workspace != nil else { return }
+                let registration = UIApplication.appRegistration(from: proxy, knownInstalled: true)
+                    ?? UIApplication.installedApplication(identifier)
+                if let registration { onInstall(registration) }
+            }
+        }
+    }
+}
+
+private extension NSObject {
+    func applicationFlag(_ name: String) -> Bool? {
+        let selector = NSSelectorFromString(name)
+        guard responds(to: selector), let method = method(for: selector) else { return nil }
+        typealias Flag = @convention(c) (NSObject, Selector) -> Bool
+        return unsafeBitCast(method, to: Flag.self)(self, selector)
+    }
+
+    func applicationValue<T>(_ name: String) -> T? {
+        let selector = NSSelectorFromString(name)
+        guard responds(to: selector) else { return nil }
+        return perform(selector)?.takeUnretainedValue() as? T
     }
 }
