@@ -35,7 +35,6 @@ class ServerInstaller: Identifiable, ObservableObject {
         let package: URL
         var html: String?
         var delivery: PayloadDelivery
-        var transfers: [UUID: Range<Int>] = [:]
         var payloadRequested = false
         var lastPayloadActivity: TimeInterval?
     }
@@ -341,32 +340,36 @@ class ServerInstaller: Identifiable, ObservableObject {
         return _attempt
     }
 
-    private func _beginPayloadResponse(_ token: UUID, id: UUID, bytes: Range<Int>?) -> Bool {
+    private func _beginPayloadResponse(_ token: UUID, id: UUID, bytes: Range<Int>) -> Bool {
         _attemptLock.lock()
         defer { _attemptLock.unlock() }
         guard _attempt?.id == token else { return false }
         let isFirst = _attempt?.payloadRequested == false
         _attempt?.payloadRequested = true
-        _attempt?.transfers[id] = bytes
+        _attempt?.delivery.begin(id, bytes: bytes)
         _attempt?.lastPayloadActivity = ProcessInfo.processInfo.systemUptime
         return isFirst
     }
 
+    private func _recordPayloadWrite(_ token: UUID, id: UUID, count: Int) -> Bool {
+        _attemptLock.lock()
+        defer { _attemptLock.unlock() }
+        guard _attempt?.id == token, _attempt?.delivery.recordWrite(id, count: count) == true else { return false }
+        _attempt?.lastPayloadActivity = ProcessInfo.processInfo.systemUptime
+        return true
+    }
+
     private func _finishPayloadResponse(_ token: UUID, id: UUID, succeeded: Bool) {
         _attemptLock.lock()
-        guard var attempt = _attempt, attempt.id == token,
-              let bytes = attempt.transfers.removeValue(forKey: id) else {
+        guard _attempt?.id == token else {
             _attemptLock.unlock()
             return
         }
-        let wasComplete = attempt.delivery.isComplete
-        if succeeded {
-            attempt.delivery.record(bytes)
-            attempt.lastPayloadActivity = ProcessInfo.processInfo.systemUptime
-        }
-        _attempt = attempt
+        let wasComplete = _attempt?.delivery.isComplete == true
+        _attempt?.delivery.end(id, succeeded: succeeded)
+        let isComplete = _attempt?.delivery.isComplete == true
         _attemptLock.unlock()
-        if !wasComplete && attempt.delivery.isComplete { _updateStatus(.installing, token: token) }
+        if !wasComplete && isComplete { _updateStatus(.installing, token: token) }
     }
 
     private func _configureRoutes(_ server: Application, secure: Bool) {
@@ -384,19 +387,42 @@ class ServerInstaller: Identifiable, ObservableObject {
                 ], body: .init(data: self._manifestData(token: token)))
 
             case "/payload.ipa" where attempt.html != nil:
-                let responseID = UUID()
-                let response = req.fileio.streamFile(at: attempt.package.path) { [weak self] result in
-                    switch result {
-                    case .success: self?._finishPayloadResponse(token, id: responseID, succeeded: true)
-                    case .failure: self?._finishPayloadResponse(token, id: responseID, succeeded: false)
-                    }
-                }
-                if req.method == .GET, response.status == .ok || response.status == .partialContent {
-                    let bytes = attempt.delivery.responseBytes(partial: response.status == .partialContent,
-                                                               contentRange: response.headers.first(name: .contentRange))
+                let fileIO = req.fileio
+                let response = fileIO.streamFile(at: attempt.package.path)
+                if req.method == .GET, response.status == .ok || response.status == .partialContent,
+                   let bytes = attempt.delivery.responseBytes(partial: response.status == .partialContent,
+                                                              contentRange: response.headers.first(name: .contentRange)) {
+                    let responseID = UUID()
                     if self._beginPayloadResponse(token, id: responseID, bytes: bytes) {
                         self._updateStatus(.sendingPayload, token: token)
                     }
+                    let path = attempt.package.path
+                    response.body = .init(asyncStream: { [weak self] writer in
+                        do {
+                            let chunks = try await fileIO.readFile(at: path, chunkSize: 256 * 1024,
+                                                                   offset: Int64(bytes.lowerBound), byteCount: bytes.count)
+                            var written = 0
+                            do {
+                                for try await chunk in chunks {
+                                    let count = chunk.readableBytes
+                                    try await writer.write(.buffer(chunk))
+                                    guard self?._recordPayloadWrite(token, id: responseID, count: count) == true else {
+                                        throw CancellationError()
+                                    }
+                                    written += count
+                                }
+                            } catch {
+                                try? await chunks.closeHandle()
+                                throw error
+                            }
+                            guard written == bytes.count else { throw Abort(.internalServerError) }
+                            try await writer.write(.end)
+                            self?._finishPayloadResponse(token, id: responseID, succeeded: true)
+                        } catch {
+                            self?._finishPayloadResponse(token, id: responseID, succeeded: false)
+                            try? await writer.write(.error(error))
+                        }
+                    }, count: bytes.count, byteBufferAllocator: req.byteBufferAllocator)
                 }
                 response.headers.replaceOrAdd(name: .cacheControl, value: "no-store")
                 return response

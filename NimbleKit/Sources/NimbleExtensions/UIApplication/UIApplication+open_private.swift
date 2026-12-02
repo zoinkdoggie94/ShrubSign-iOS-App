@@ -112,6 +112,24 @@ extension UIApplication {
         return InstalledApplication(bundlePath: url?.standardizedFileURL.path, buildVersion: build, registrationDate: date)
     }
 
+    static public func hasInstallPlaceholder(_ identifier: String) -> Bool? {
+        let selector = NSSelectorFromString("applicationProxyForIdentifier:")
+        guard let proxyClass = NSClassFromString("LSApplicationProxy") as? NSObject.Type,
+              class_getClassMethod(proxyClass, selector) != nil,
+              let proxy = proxyClass.perform(selector, with: identifier)?.takeUnretainedValue() as? NSObject else {
+            return nil
+        }
+        return proxy.applicationFlag("isPlaceholder")
+    }
+
+    static public func openInstalledApp(_ identifier: String) -> Bool {
+        let selector = NSSelectorFromString("openApplicationWithBundleID:")
+        guard let workspace = installWorkspace(), workspace.responds(to: selector),
+              let method = workspace.method(for: selector) else { return false }
+        typealias OpenApp = @convention(c) (NSObject, Selector, NSString) -> Bool
+        return unsafeBitCast(method, to: OpenApp.self)(workspace, selector, identifier as NSString)
+    }
+
     private static func installWorkspace() -> NSObject? {
         let selector = NSSelectorFromString("defaultWorkspace")
         guard let workspaceClass = NSClassFromString("LSApplicationWorkspace") as? NSObject.Type,

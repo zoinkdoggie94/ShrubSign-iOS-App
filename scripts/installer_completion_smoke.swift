@@ -56,6 +56,35 @@ struct InstallerCompletionSmoke {
         precondition(delivery.deliveredBytes == 90 && !delivery.isComplete)
         delivery.record(0..<10)
         precondition(delivery.isComplete && delivery.deliveredBytes == 100)
+        var streaming = PayloadDelivery(totalBytes: 100)
+        let full = UUID()
+        streaming.begin(full, bytes: 0..<100)
+        precondition(streaming.recordWrite(full, count: 35))
+        precondition(streaming.streamedBytes == 35 && streaming.deliveredBytes == 0)
+        precondition(!streaming.recordWrite(full, count: 66))
+        let overlap = UUID()
+        streaming.begin(overlap, bytes: 20..<60)
+        precondition(streaming.recordWrite(overlap, count: 40))
+        streaming.end(overlap, succeeded: true)
+        precondition(streaming.streamedBytes == 60 && streaming.deliveredBytes == 40)
+        streaming.end(full, succeeded: false)
+        precondition(streaming.streamedBytes == 40 && !streaming.isComplete)
+        let retry = UUID()
+        streaming.begin(retry, bytes: 0..<100)
+        precondition(streaming.recordWrite(retry, count: 100))
+        precondition(!streaming.isComplete)
+        streaming.end(retry, succeeded: true)
+        precondition(streaming.isComplete)
+        precondition(InstalledApplication.confirmsInstalledState(deliveryComplete: true, previouslyInstalled: false,
+                            observedAbsentDuringAttempt: false, installed: true, placeholder: nil))
+        precondition(!InstalledApplication.confirmsInstalledState(deliveryComplete: true, previouslyInstalled: true,
+                            observedAbsentDuringAttempt: false, installed: true, placeholder: false))
+        precondition(!InstalledApplication.confirmsInstalledState(deliveryComplete: true, previouslyInstalled: false,
+                            observedAbsentDuringAttempt: false, installed: true, placeholder: true))
+        precondition(!InstalledApplication.confirmsInstalledState(deliveryComplete: true, previouslyInstalled: false,
+                            observedAbsentDuringAttempt: false, installed: nil, placeholder: nil))
+        precondition(!InstalledApplication.confirmsInstalledState(deliveryComplete: false, previouslyInstalled: false,
+                            observedAbsentDuringAttempt: false, installed: true, placeholder: false))
         print("Install completion regression checks passed.")
     }
 }

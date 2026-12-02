@@ -3,6 +3,14 @@ import Foundation
 struct PayloadDelivery {
     let totalBytes: Int
     private var sent: [Range<Int>] = []
+    private var active: [UUID: Stream] = [:]
+
+    private struct Stream {
+        let bytes: Range<Int>
+        var written = 0
+
+        var writtenRange: Range<Int> { bytes.lowerBound..<(bytes.lowerBound + written) }
+    }
 
     init(totalBytes: Int) {
         self.totalBytes = totalBytes
@@ -10,6 +18,29 @@ struct PayloadDelivery {
 
     var deliveredBytes: Int { sent.reduce(0) { $0 + $1.count } }
     var isComplete: Bool { totalBytes > 0 && deliveredBytes == totalBytes }
+
+    var streamedBytes: Int {
+        var coverage = PayloadDelivery(totalBytes: totalBytes)
+        coverage.sent = sent
+        for stream in active.values { coverage.record(stream.writtenRange) }
+        return coverage.deliveredBytes
+    }
+
+    mutating func begin(_ id: UUID, bytes: Range<Int>) {
+        guard !bytes.isEmpty, bytes.lowerBound >= 0, bytes.upperBound <= totalBytes else { return }
+        active[id] = Stream(bytes: bytes)
+    }
+
+    mutating func recordWrite(_ id: UUID, count: Int) -> Bool {
+        guard let stream = active[id], count > 0, count <= stream.bytes.count - stream.written else { return false }
+        active[id]?.written += count
+        return true
+    }
+
+    mutating func end(_ id: UUID, succeeded: Bool) {
+        guard let stream = active.removeValue(forKey: id), succeeded, stream.written == stream.bytes.count else { return }
+        record(stream.bytes)
+    }
 
     mutating func record(_ bytes: Range<Int>) {
         guard !bytes.isEmpty, bytes.lowerBound >= 0, bytes.upperBound <= totalBytes else { return }

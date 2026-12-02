@@ -38,6 +38,8 @@ struct InstallPreviewView: View {
     @State private var installProgressStale = false
     @State private var verificationDelayed = false
     @State private var deliveredBytes = 0
+    @State private var streamedBytes = 0
+    @State private var didOpenApp = false
     @State private var packageBytes = 0
     @State private var payloadRequested = false
     @State private var confirmManualCompletion = false
@@ -159,17 +161,21 @@ struct InstallPreviewView: View {
             if onFinished == nil { primaryButton("Done") { dismiss() } }
         case .issue(let error, let unconfirmed):
             if unconfirmed && payloadRequested {
-                if hasDeliveredPayload, onFinished == nil { primaryButton("Done") { dismiss() } }
-                else { primaryButton("Check again", action: checkAgain) }
+                if hasDeliveredPayload, onFinished == nil {
+                    if didOpenApp { primaryButton("Done") { dismiss() } }
+                    else { primaryButton("Open app", action: openApp) }
+                } else { primaryButton("Check again", action: checkAgain) }
             } else if case .selfInstall? = error as? ShrubInstallError {
                 primaryButton("Close") { dismiss() }
             } else {
                 primaryButton("Try again") { retry() }
             }
         default:
-            if hasDeliveredPayload && onFinished == nil {
+            if hasDeliveredPayload && onFinished == nil && didOpenApp {
                 primaryButton("Done") { dismiss() }
-            } else if verificationDelayed {
+            } else if hasDeliveredPayload && onFinished == nil && verificationDelayed {
+                primaryButton("Open app", action: openApp)
+            } else if hasDeliveredPayload || verificationDelayed {
                 primaryButton("Check again", action: checkAgain)
             } else if onFinished == nil {
                 primaryButton("Close") { dismiss() }
@@ -199,7 +205,7 @@ struct InstallPreviewView: View {
         case .preparing: return "antenna.radiowaves.left.and.right"
         case .waitingForApproval: return "arrow.down.app"
         case .transferring: return installProgressStale ? "clock" : "arrow.down"
-        case .installing: return hasDeliveredPayload ? "arrow.down.app" : "clock"
+        case .installing: return didOpenApp ? "arrow.up.right" : "clock"
         case .completed: return "checkmark"
         case .issue(_, let unconfirmed): return unconfirmed ? "clock" : "exclamationmark"
         }
@@ -213,10 +219,12 @@ struct InstallPreviewView: View {
         case .transferring:
             return installProgressStale ? "Waiting for iOS…" : "Sending app…"
         case .installing:
-            return hasDeliveredPayload ? "IPA sent" : "Installing…"
+            if didOpenApp { return "App opened" }
+            if hasDeliveredPayload && verificationDelayed { return "Install result unavailable" }
+            return "Installing…"
         case .completed: return isSharing ? "Exported" : "Installed"
         case .issue(_, let unconfirmed):
-            if unconfirmed { return hasDeliveredPayload ? "IPA sent" : "Waiting for iOS" }
+            if unconfirmed { return didOpenApp ? "App opened" : "Install result unavailable" }
             return "Installation failed"
         }
     }
@@ -228,9 +236,15 @@ struct InstallPreviewView: View {
         switch stage {
         case .waitingForApproval: return "Confirm the system prompt to continue."
         case .transferring: return nil
-        case .installing where hasDeliveredPayload: return "iOS finishes installing the app in the background."
+        case .installing where hasDeliveredPayload:
+            if didOpenApp { return "iOS opened the app. Its build is unavailable." }
+            if verificationDelayed { return "iOS has reported no install result yet. You can try opening the app." }
+            return nil
         case .issue(let error, let unconfirmed):
-            if unconfirmed && hasDeliveredPayload { return "Check the app on your Home Screen." }
+            if unconfirmed && hasDeliveredPayload {
+                return didOpenApp ? "iOS opened the app. Its build is unavailable."
+                                  : "You can try opening the app."
+            }
             return profileMessage ?? error.localizedDescription
         default: return nil
         }
@@ -240,13 +254,15 @@ struct InstallPreviewView: View {
         switch stage {
         case .packaging: return viewModel.packageProgress
         case .transferring where !isServerInstall: return viewModel.uploadProgress
-        case .transferring, .installing:
-            if isServerInstall, packageBytes > 0, deliveredBytes > 0 {
-                return Double(deliveredBytes) / Double(packageBytes)
+        case .transferring:
+            if packageBytes > 0 {
+                return min(Double(streamedBytes) / Double(packageBytes), 0.99)
             }
-            return !isServerInstall && viewModel.installProgress > 0 ? min(viewModel.installProgress, 0.99) : nil
+            return nil
+        case .installing:
+            guard viewModel.installProgress > 0, !verificationDelayed else { return nil }
+            return min(viewModel.installProgress, 0.99)
         case .completed where !isSharing: return 1
-        case .issue(_, true) where hasDeliveredPayload: return 1
         default: return nil
         }
     }
@@ -260,6 +276,7 @@ struct InstallPreviewView: View {
         switch stage {
         case .completed, .issue: return false
         case .waitingForApproval: return openingSystemPrompt || openingSafari
+        case .installing: return !verificationDelayed
         default: return true
         }
     }
@@ -291,6 +308,7 @@ struct InstallPreviewView: View {
         }
         if hasDeliveredPayload || verificationDelayed || isInstallUnconfirmed {
             Button("Check install status", systemImage: "arrow.clockwise", action: checkAgain)
+            if onFinished == nil { Button("Done") { dismiss() } }
             Button("I verified the app opens", systemImage: "checkmark") { confirmManualCompletion = true }
         }
         if case .issue(let error, _) = stage {
@@ -318,6 +336,7 @@ struct InstallPreviewView: View {
             "Expected build \(installer.packageIdentity?.build ?? "unknown")",
             "Observed build \(observedBuild ?? "unavailable")",
             "IPA requested \(payloadRequested || installer.hasPayloadRequest ? "yes" : "no")",
+            "IPA streamed \(streamedBytes) / \(packageBytes) bytes",
             "IPA delivered \(deliveredBytes) / \(packageBytes) bytes",
             "Install observer \(installObservation == nil ? "unavailable" : "attached")",
             "Install event received \(sawInstallEvent ? "yes" : "no")",
@@ -337,6 +356,21 @@ struct InstallPreviewView: View {
     private func checkAgain() {
         lastManualCheck = Date()
         _ = checkInstalled()
+    }
+
+    private func openApp() {
+        guard let bundleID = installer.packageIdentity?.identifier else { return }
+        if checkInstalled() {
+            _ = UIApplication.openInstalledApp(bundleID)
+            return
+        }
+        if UIApplication.openInstalledApp(bundleID) {
+            didOpenApp = true
+            lastManualCheck = nil
+        } else {
+            lastManualCheck = Date()
+            updateVerificationReason("iOS did not open this app. Try again after installation finishes.")
+        }
     }
 
     private func handle(_ status: InstallerStatusViewModel.InstallerStatus) {
@@ -556,7 +590,9 @@ struct InstallPreviewView: View {
         installProgressStale = false
         verificationDelayed = false
         deliveredBytes = 0
+        streamedBytes = 0
         packageBytes = 0
+        didOpenApp = false
         handoffDate = nil
         sawInstallEvent = false
         eventRegistration = nil
@@ -598,23 +634,26 @@ struct InstallPreviewView: View {
         guard let bundleID = installer.packageIdentity?.identifier else { return }
         progressTask = Task { @MainActor in
             let deadline = ProcessInfo.processInfo.systemUptime + 90
+            var nextSystemCheck: TimeInterval = 0
             while !Task.isCancelled {
                 let now = ProcessInfo.processInfo.systemUptime
-                if checkInstalled() { return }
-                if !registrationOnly {
-                    if scenePhase == .active,
+                updatePayloadDelivery()
+                if now >= nextSystemCheck {
+                    if checkInstalled() { return }
+                    if !registrationOnly, scenePhase == .active,
                        let raw = UIApplication.installProgress(for: bundleID, makeSynchronous: false),
                        raw.isFinite, raw > viewModel.installProgress,
                        raw - viewModel.installProgress >= 0.01 || raw >= 1 {
                         viewModel.installProgress = min(raw, 1)
                         lastProgressAt = now
                     }
-                    updatePayloadDelivery()
-                    updateVerificationStatus()
+                    if !registrationOnly { updateVerificationStatus() }
+                    nextSystemCheck = now + (registrationOnly || verificationDelayed || scenePhase != .active ? 4 : 1)
                 }
                 if registrationOnly && now >= deadline { return }
-                let interval: UInt64 = registrationOnly || verificationDelayed || scenePhase != .active ? 4 : 1
-                do { try await Task.sleep(nanoseconds: interval * 1_000_000_000) }
+                let interval: UInt64 = !hasDeliveredPayload && !verificationDelayed && scenePhase == .active
+                    ? 200_000_000 : 1_000_000_000
+                do { try await Task.sleep(nanoseconds: interval) }
                 catch { return }
             }
         }
@@ -623,7 +662,10 @@ struct InstallPreviewView: View {
     private func updatePayloadDelivery() {
         guard let delivery = installer.payloadDelivery else { return }
         if packageBytes != delivery.totalBytes { packageBytes = delivery.totalBytes }
-        if deliveredBytes != delivery.deliveredBytes { deliveredBytes = delivery.deliveredBytes }
+        let delivered = delivery.deliveredBytes
+        let streamed = delivery.streamedBytes
+        if deliveredBytes != delivered { deliveredBytes = delivered }
+        if streamedBytes != streamed { streamedBytes = streamed }
     }
 
     private func updateVerificationStatus() {
@@ -659,6 +701,20 @@ struct InstallPreviewView: View {
         }
 
         guard let current else {
+            let placeholder = hasDeliveredPayload ? UIApplication.hasInstallPlaceholder(identity.identifier) : nil
+            if InstalledApplication.confirmsInstalledState(
+                deliveryComplete: hasDeliveredPayload, previouslyInstalled: wasInstalled,
+                observedAbsentDuringAttempt: sawRegistrationDisappear, installed: installed, placeholder: placeholder
+            ) {
+                updateVerificationReason("iOS reports the app is installed.")
+                finish(nil)
+                return true
+            }
+            if hasDeliveredPayload && sawInstallEvent && eventRegistration == nil && installed != false && placeholder != true {
+                updateVerificationReason("Confirmed by the iOS installation event.")
+                finish(nil)
+                return true
+            }
             updateVerificationReason(sawInstallEvent ? "iOS reported the install. Waiting for its registration."
                                                        : "iOS is not returning a usable app registration.")
             return false

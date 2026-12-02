@@ -39,6 +39,14 @@ public struct InstalledApplication: Sendable {
         }
         return false
     }
+    public static func confirmsInstalledState(
+        deliveryComplete: Bool, previouslyInstalled: Bool?, observedAbsentDuringAttempt: Bool,
+        installed: Bool?, placeholder: Bool?
+    ) -> Bool {
+        deliveryComplete && installed == true && placeholder != true
+            && (previouslyInstalled == false || observedAbsentDuringAttempt)
+    }
+
     public static func matchesBuild(_ observed: String, expected: String) -> Bool {
         let actual = observed.trimmingCharacters(in: .whitespacesAndNewlines)
         let target = expected.trimmingCharacters(in: .whitespacesAndNewlines)
