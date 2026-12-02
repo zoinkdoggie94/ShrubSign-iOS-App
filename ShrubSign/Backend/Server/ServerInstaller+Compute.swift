@@ -181,13 +181,13 @@ extension ServerInstaller {
     }
 
     var manifestBuildVersion: String {
-        [buildVersion, app.version].compactMap { $0 }.first(where: { !$0.isEmpty }) ?? "1.0"
+        [packageIdentity?.build, app.version].compactMap { $0 }.first(where: { !$0.isEmpty }) ?? "1.0"
     }
 
     func _manifestData(token: UUID) -> Data {
         let package = ["kind": "software-package", "url": payloadURL(secure: true, token: token).absoluteString]
         let metadata = [
-            "bundle-identifier": (app.identifier ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
+            "bundle-identifier": packageIdentity?.identifier ?? "",
             "bundle-version": manifestBuildVersion,
             "kind": "software",
             "title": app.name?.isEmpty == false ? (app.name ?? "ShrubSign App") : "ShrubSign App"

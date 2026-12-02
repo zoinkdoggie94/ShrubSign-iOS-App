@@ -1,7 +1,7 @@
 [submodule "Zsign"]
 	path = Zsign
-	url = https://github.com/khcrysalis/Zsign-Package
-	branch = package
+	url = https://github.com/zoinkdoggie94/ShrubSign-iOS-App.git
+	branch = deps/zsign-shrubsign
 [submodule "IDeviceKit"]
 	path = IDeviceKit
 	url = https://github.com/khcrysalis/IDeviceKit

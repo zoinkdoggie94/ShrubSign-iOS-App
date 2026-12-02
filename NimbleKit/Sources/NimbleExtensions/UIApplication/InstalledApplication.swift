@@ -20,7 +20,7 @@ public struct InstalledApplication: Sendable {
         handoffDate: Date? = nil,
         receivedInstallEvent: Bool = false
     ) -> Bool {
-        if let expectedBuild, let buildVersion, expectedBuild != buildVersion { return false }
+        if let expectedBuild, let buildVersion, !Self.matchesBuild(buildVersion, expected: expectedBuild) { return false }
         if receivedInstallEvent || wasAbsent || registrationReappeared { return true }
 
         // Same-build reinstalls can preserve the bundle path and never disappear
@@ -34,8 +34,30 @@ public struct InstalledApplication: Sendable {
         guard let previous else { return false }
         if let bundlePath, let oldPath = previous.bundlePath, bundlePath != oldPath { return true }
         if let expectedBuild, let oldBuild = previous.buildVersion {
-            return buildVersion == expectedBuild && oldBuild != expectedBuild
+            return buildVersion.map { Self.matchesBuild($0, expected: expectedBuild) } == true
+                && !Self.matchesBuild(oldBuild, expected: expectedBuild)
         }
         return false
     }
+    public static func matchesBuild(_ observed: String, expected: String) -> Bool {
+        let actual = observed.trimmingCharacters(in: .whitespacesAndNewlines)
+        let target = expected.trimmingCharacters(in: .whitespacesAndNewlines)
+        if actual == target { return true }
+
+        // LaunchServices may omit trailing zero components from a numeric CFBundleVersion.
+        func numericComponents(_ build: String) -> [UInt64]? {
+            let values = build.split(separator: ".", omittingEmptySubsequences: false)
+            let components = values.compactMap { UInt64($0) }
+            guard !components.isEmpty, components.count == values.count,
+                  values.allSatisfy({ $0.utf8.allSatisfy { (48...57).contains($0) } }) else { return nil }
+            var normalized = components
+            while normalized.count > 1, normalized.last == 0 { normalized.removeLast() }
+            return normalized
+        }
+        guard let actualParts = numericComponents(actual), let targetParts = numericComponents(target) else {
+            return false
+        }
+        return actualParts == targetParts
+    }
+
 }

@@ -65,12 +65,13 @@ enum FR {
                 try await handler.copy()
                 let copied = ProcessInfo.processInfo.systemUptime
                 let signed = try await handler.modify()
-                let modified = ProcessInfo.processInfo.systemUptime
-                print("[ShrubSign] Signing stages: prepare=\(Int((copied - start) * 1000))ms, modify+sign+save=\(Int((modified - copied) * 1000))ms")
                 try? await handler.clean()
-				
+                let milliseconds: (TimeInterval) -> Int = { Int(($0 * 1000).rounded()) }
+                let times = "Stage \(milliseconds(copied - start)) ms · Prepare \(milliseconds(handler.preparationTime)) ms · Sign \(milliseconds(handler.engineTime)) ms · Save \(milliseconds(handler.saveTime)) ms"
+                print("[ShrubSign] \(times)")
+
                 await MainActor.run {
-                    ShrubSigningCenter.shared.finish(id: recordID, error: nil)
+                    ShrubSigningCenter.shared.finish(id: recordID, error: nil, detail: times)
                     completion(.success(signed))
                 }
             } catch {

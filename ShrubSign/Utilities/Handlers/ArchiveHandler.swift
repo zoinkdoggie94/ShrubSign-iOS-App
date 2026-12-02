@@ -29,13 +29,33 @@ private final class ShrubArchiveProgressGate {
     }
 }
 
+struct AppPackageIdentity: Sendable {
+    let identifier: String
+    let build: String?
+
+    init(bundleURL: URL) throws {
+        let infoURL = bundleURL.appendingPathComponent("Info.plist")
+        let data = try Data(contentsOf: infoURL)
+        let fields = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
+        guard let identifier = (fields?["CFBundleIdentifier"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !identifier.isEmpty else {
+            throw ShrubInstallError.missingBundleIdentifier
+        }
+        self.identifier = identifier
+        let buildField = fields?["CFBundleVersion"]
+        let build = (buildField as? String) ?? (buildField as? NSNumber)?.stringValue
+        let normalized = build?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.build = normalized.flatMap { $0.isEmpty ? nil : $0 }
+    }
+}
+
 final class ArchiveHandler: NSObject {
 	@ObservedObject var viewModel: InstallerStatusViewModel
 	
 	private let _fileManager = FileManager.default
 	private let _uuid = UUID().uuidString
 	private var _payloadUrl: URL?
-    private(set) var buildVersion: String?
+    private(set) var identity: AppPackageIdentity?
 	
 	private var _app: AppInfoPresentable
 	private let _uniqueWorkDir: URL
@@ -49,18 +69,18 @@ final class ArchiveHandler: NSObject {
 		super.init()
 	}
 	
-	func move() async throws {
+	func move(readIdentity: Bool) async throws {
 		guard let appUrl = await MainActor.run(body: { Storage.shared.getAppDirectory(for: _app) }) else {
 			throw SigningFileHandlerError.appNotFound
 		}
 		
-        buildVersion = Bundle(url: appUrl)?.object(forInfoDictionaryKey: "CFBundleVersion") as? String
 		let payloadUrl = _uniqueWorkDir.appendingPathComponent("Payload")
 		let movedAppURL = payloadUrl.appendingPathComponent(appUrl.lastPathComponent)
 
 		try _fileManager.createDirectoryIfNeeded(at: payloadUrl)
 		
 		try _fileManager.copyAppBundle(at: appUrl, to: movedAppURL)
+        if readIdentity { identity = try AppPackageIdentity(bundleURL: movedAppURL) }
 		_payloadUrl = payloadUrl
 	}
 	
@@ -68,6 +88,7 @@ final class ArchiveHandler: NSObject {
         guard let payloadURL = _payloadUrl else { throw SigningFileHandlerError.appNotFound }
         let ipaURL = _uniqueWorkDir.appendingPathComponent("Archive.ipa")
         let progressGate = ShrubArchiveProgressGate()
+        let start = ProcessInfo.processInfo.systemUptime
         try Zip.zipFiles(
             paths: [payloadURL],
             zipFilePath: ipaURL,
@@ -80,6 +101,8 @@ final class ArchiveHandler: NSObject {
                 }
             }
         )
+        let milliseconds = Int(((ProcessInfo.processInfo.systemUptime - start) * 1000).rounded())
+        print("[ShrubSign] Package \(milliseconds) ms")
         try? _fileManager.removeItem(at: payloadURL)
         await MainActor.run { viewModel.packageProgress = 1 }
         return ipaURL

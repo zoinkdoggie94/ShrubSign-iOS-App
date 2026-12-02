@@ -50,6 +50,7 @@ final class ZsignHandler {
             throw SigningFileHandlerError.missingCertifcate
         }
 
+        let selectedProfile = try Data(contentsOf: provision)
         var signingError: Error?
         var callbackSucceeded: Bool?
         let succeeded = Zsign.sign(
@@ -69,6 +70,11 @@ final class ZsignHandler {
         )
         if let signingError { throw signingError }
         guard succeeded, callbackSucceeded != false else { throw SigningFileHandlerError.signFailed }
+
+        let output = _appUrl.appendingPathComponent("embedded.mobileprovision")
+        guard !selectedProfile.isEmpty, (try? Data(contentsOf: output)) == selectedProfile else {
+            throw SigningFileHandlerError.provisioningProfileMissing
+        }
     }
 	
 	func adhocSign() async throws {

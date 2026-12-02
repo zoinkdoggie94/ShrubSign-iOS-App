@@ -3,66 +3,62 @@ import SwiftUI
 struct InstallProgressView: View {
     let app: AppInfoPresentable
     let status: LocalizedStringKey
-    let detail: LocalizedStringKey?
+    let detail: String?
     let progress: Double?
     let tint: Color
+    let statusIcon: String
     let showsActivity: Bool
-    let onClose: (() -> Void)?
+
+    @ScaledMetric(relativeTo: .title2) private var iconSize: CGFloat = 48
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 12) {
-                FRAppIconView(app: app, size: 44)
+                FRAppIconView(app: app, size: min(iconSize, 72))
                     .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(app.name ?? "Unnamed IPA")
-                        .font(.headline)
-                        .lineLimit(2)
-                        .accessibilityAddTraits(.isHeader)
-                    Text(status)
-                        .font(.subheadline)
+                Text(app.name ?? "Unnamed app")
+                    .font(.title2.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(2)
+                    .accessibilityAddTraits(.isHeader)
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    Image(systemName: statusIcon)
+                        .font(.subheadline.weight(.semibold))
                         .foregroundStyle(tint)
+                        .accessibilityHidden(true)
+                    Text(status)
+                        .font(.subheadline.weight(.semibold))
                 }
-                Spacer(minLength: 0)
-                if let onClose {
-                    Button(action: onClose) {
-                        Image(systemName: "xmark")
-                            .font(.footnote.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                            .frame(width: 44, height: 44)
-                            .background {
-                                Circle().fill(.quaternary).frame(width: 28, height: 28)
-                            }
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Close")
-                }
-            }
-
-            if let progress, progress.isFinite {
-                let value = min(max(progress, 0), 1)
-                HStack(spacing: 10) {
-                    ProgressView(value: value)
-                        .tint(value == 1 ? .green : .accentColor)
-                    Text("\(Int(value * 100))%")
-                        .font(.caption.monospacedDigit())
+                if let detail {
+                    Text(detail)
+                        .font(.subheadline)
                         .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                .accessibilityElement(children: .combine)
-                .accessibilityLabel(status)
-                .accessibilityValue("\(Int(value * 100))%")
-            } else if showsActivity {
-                ProgressView()
-                    .progressViewStyle(.linear)
+                if let progress, progress.isFinite {
+                    let value = min(max(progress, 0), 1)
+                    HStack(spacing: 8) {
+                        ProgressView(value: value).tint(tint)
+                        Text(value, format: .percent.precision(.fractionLength(0)))
+                            .font(.footnote.weight(.medium))
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                    }
+                    .accessibilityElement(children: .combine)
                     .accessibilityLabel(status)
+                } else if showsActivity {
+                    ProgressView()
+                        .progressViewStyle(.linear)
+                        .tint(tint)
+                        .accessibilityLabel(status)
+                }
             }
-
-            if let detail {
-                Text(detail)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-            }
+            .padding(14)
+            .frame(maxWidth: .infinity, minHeight: 104, alignment: .topLeading)
+            .background(Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 16))
         }
     }
 }

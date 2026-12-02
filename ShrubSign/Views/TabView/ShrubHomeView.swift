@@ -271,7 +271,7 @@ struct ShrubHomeView: View {
                 .frame(width: 34, height: 34)
                 .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             VStack(alignment: .leading, spacing: 2) {
-                Text(count.formatted()).font(.title2.bold()).lineLimit(1).minimumScaleFactor(0.75)
+                Text(count.formatted()).font(.title2.weight(.semibold)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.75)
                 Text(label).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer(minLength: 0)

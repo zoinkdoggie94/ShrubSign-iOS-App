@@ -88,7 +88,7 @@ extension UIApplication {
 
     static public func observeApplicationInstalls(
         for identifier: String,
-        onInstall: @escaping @MainActor (InstalledApplication) -> Void
+        onInstall: @escaping @MainActor (InstalledApplication?) -> Void
     ) -> ApplicationInstallObservation? {
         let add = NSSelectorFromString("addObserver:")
         let remove = NSSelectorFromString("removeObserver:")
@@ -126,9 +126,9 @@ private typealias WorkspaceObservationMethod = @convention(c) (NSObject, Selecto
 public final class ApplicationInstallObservation: NSObject {
     private var workspace: NSObject?
     private let identifier: String
-    private let onInstall: @MainActor (InstalledApplication) -> Void
+    private let onInstall: @MainActor (InstalledApplication?) -> Void
 
-    fileprivate init(workspace: NSObject, identifier: String, onInstall: @escaping @MainActor (InstalledApplication) -> Void) {
+    fileprivate init(workspace: NSObject, identifier: String, onInstall: @escaping @MainActor (InstalledApplication?) -> Void) {
         self.workspace = workspace
         self.identifier = identifier
         self.onInstall = onInstall
@@ -150,7 +150,7 @@ public final class ApplicationInstallObservation: NSObject {
             Task { @MainActor [weak self] in
                 guard let self, self.workspace != nil else { return }
                 let registration = eventRegistration ?? UIApplication.installedApplication(self.identifier)
-                if let registration { self.onInstall(registration) }
+                self.onInstall(registration)
             }
         }
     }

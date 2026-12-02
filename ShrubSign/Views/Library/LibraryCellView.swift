@@ -57,9 +57,10 @@ struct LibraryCellView: View {
 				if app.isSigned, let certInfo = certInfo {
 					HStack(spacing: 4) {
 						Image(systemName: "clock")
-							.font(.system(size: 11))
+							.font(.caption2)
 	                    Text(certInfo.formatted)
-                            .font(.system(size: 12))
+                            .font(.caption)
+                            .monospacedDigit()
                             .fontWeight(.semibold)
                             .lineLimit(1)
                             .minimumScaleFactor(0.75)

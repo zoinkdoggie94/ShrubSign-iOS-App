@@ -42,6 +42,7 @@ jobs:
           key: shrubsign-compiled-macos26-v2-${{ hashFiles('ShrubSign.xcodeproj/project.pbxproj', 'makefile') }}-${{ github.sha }}
           restore-keys: |
             shrubsign-compiled-macos26-v2-${{ hashFiles('ShrubSign.xcodeproj/project.pbxproj', 'makefile') }}-
+            shrubsign-compiled-macos26-v2-
 
       - name: Test install completion
         run: |

@@ -29,6 +29,10 @@ final class SigningHandler: NSObject {
 	var appIcon: UIImage?
 	var appCertificate: CertificatePair?
 	
+    private(set) var preparationTime: TimeInterval = 0
+    private(set) var engineTime: TimeInterval = 0
+    private(set) var saveTime: TimeInterval = 0
+
 	init(app: AppInfoPresentable, options: Options = OptionsManager.shared.options) {
 		self._app = app
 		self._options = options
@@ -55,6 +59,7 @@ final class SigningHandler: NSObject {
 			throw SigningFileHandlerError.appNotFound
 		}
 		
+        let started = ProcessInfo.processInfo.systemUptime
         let modifiesInfo = _options.fileSharing || _options.itunesFileSharing || _options.proMotion
             || _options.gameMode || _options.ipadFullscreen || _options.removeSupportedDevices
             || _options.removeURLScheme || _options.experiment_supportLiquidGlass || _options.experiment_disableLiquidGlass
@@ -68,7 +73,7 @@ final class SigningHandler: NSObject {
             throw SigningFileHandlerError.infoPlistNotFound
         }
 
-		if let name = _options.appName {
+		if _options.changeLanguageFilesForCustomDisplayName, let name = _options.appName {
 			try await _modifyLocalesForName(name, for: movedAppPath)
 		}
 		
@@ -81,7 +86,8 @@ final class SigningHandler: NSObject {
 		}
 		
         try await _removeCodeSignature(for: movedAppPath)
-        if (!_options.onlyModify && !_options.doAdhocSigning) || _options.removeProvisioning {
+        // Zsign replaces the profile itself when signing a bundle.
+        if _options.onlyModify && _options.removeProvisioning {
             try await _removeProvisioning(for: movedAppPath)
         }
 		
@@ -101,7 +107,9 @@ final class SigningHandler: NSObject {
 		
         let handler = ZsignHandler(appUrl: movedAppPath, options: _options, cert: appCertificate)
         try await handler.disinject()
-		
+        let engineStart = ProcessInfo.processInfo.systemUptime
+        preparationTime = engineStart - started
+
 		if !_options.onlyModify {
 			if _options.doAdhocSigning {
 				try await handler.adhocSign()
@@ -113,9 +121,13 @@ final class SigningHandler: NSObject {
 
 		}
 
+        let saveStart = ProcessInfo.processInfo.systemUptime
+        engineTime = saveStart - engineStart
         try await self.move()
         do {
-            return try await self.addToDatabase()
+            let signed = try await self.addToDatabase()
+            saveTime = ProcessInfo.processInfo.systemUptime - saveStart
+            return signed
         } catch {
             if let destination = try? await _directory() {
                 try? _fileManager.removeItem(at: destination)
@@ -367,6 +379,7 @@ enum SigningFileHandlerError: Error, LocalizedError {
 	case missingCertifcate
 	case disinjectFailed
 	case signFailed
+    case provisioningProfileMissing
 	
 	var errorDescription: String? {
 		switch self {
@@ -380,6 +393,8 @@ enum SigningFileHandlerError: Error, LocalizedError {
 			return "Removing mach-O load paths failed."
 		case .signFailed:
 			return "Signing failed."
+        case .provisioningProfileMissing:
+            return "The signed app is missing the selected provisioning profile. The output was discarded."
 		}
 	}
 }

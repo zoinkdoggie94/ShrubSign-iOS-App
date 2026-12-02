@@ -272,8 +272,9 @@ extension LibraryView {
                 content().presentationSizing(.form)
             } else {
                 content()
-                    .frame(width: 360)
+                    .frame(width: 380)
                     .presentationSizing(.fitted)
+                    .presentationBackground(Color(uiColor: .secondarySystemBackground))
                     .presentationDragIndicator(.hidden)
             }
         } else {

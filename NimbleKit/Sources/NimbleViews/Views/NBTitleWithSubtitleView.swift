@@ -19,11 +19,11 @@ public struct NBTitleWithSubtitleView: View {
 	}
 	
 	public var body: some View {
-		VStack(alignment: .leading, spacing: 2) {
+		VStack(alignment: .leading, spacing: 4) {
 			Text(_title)
-				.font(.headline)
+				.font(.body.weight(.semibold))
 			Text(_subtitle)
-				.font(.subheadline)
+				.font(.footnote)
 				.foregroundStyle(.secondary)
 		}
 		.lineLimit(_linelimit)

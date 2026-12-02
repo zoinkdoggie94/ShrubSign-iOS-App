@@ -26,7 +26,7 @@ class ServerInstaller: Identifiable, ObservableObject {
     var packageUrl: URL?
     let app: AppInfoPresentable
     let viewModel: InstallerStatusViewModel
-    var buildVersion: String?
+    var packageIdentity: AppPackageIdentity?
     private(set) var systemInstallURL: URL?
     @MainActor private(set) var activeMode: ShrubInstallMode?
 
@@ -156,8 +156,7 @@ class ServerInstaller: Identifiable, ObservableObject {
               FileManager.default.isReadableFile(atPath: fileURL.path) else {
             throw ShrubInstallError.missingPackage
         }
-        let bundleID = (app.identifier ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !bundleID.isEmpty, !bundleID.hasPrefix("com.shrubsign.unknown") else {
+        guard let bundleID = packageIdentity?.identifier, !bundleID.hasPrefix("com.shrubsign.unknown") else {
             throw ShrubInstallError.missingBundleIdentifier
         }
 

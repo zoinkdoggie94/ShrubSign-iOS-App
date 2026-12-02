@@ -24,23 +24,32 @@ NSString *LCPatchMachOFixupARM64eSlice(const char *path) {
 		return [NSString stringWithFormat:@"Failed to map %s: %s", path, strerror(errno)];
 	}
 	
-	uint32_t magic = *(uint32_t *)map;
-	if(magic == FAT_CIGAM) {
-		// Find arm64e slice without CPU_SUBTYPE_LIB64
-		struct fat_header *header = (struct fat_header *)map;
-		struct fat_arch *arch = (struct fat_arch *)(map + sizeof(struct fat_header));
-		for(int i = 0; i < OSSwapInt32(header->nfat_arch); i++) {
-			if(OSSwapInt32(arch->cputype) == CPU_TYPE_ARM64 && OSSwapInt32(arch->cpusubtype) == CPU_SUBTYPE_ARM64E) {
-				struct mach_header_64 *header = (struct mach_header_64 *)(map + OSSwapInt32(arch->offset));
-				header->cpusubtype |= CPU_SUBTYPE_LIB64;
-				arch->cpusubtype = htonl(header->cpusubtype);
-				break;
-			}
-			arch = (struct fat_arch *)((void *)arch + sizeof(struct fat_arch));
-		}
-	}
-	
-	msync(map, s.st_size, MS_SYNC);
+    BOOL changed = NO;
+    if (s.st_size >= sizeof(struct fat_header) && *(uint32_t *)map == FAT_CIGAM) {
+        struct fat_header *fat = (struct fat_header *)map;
+        uint32_t count = OSSwapInt32(fat->nfat_arch);
+        struct fat_arch *architectures = (struct fat_arch *)(fat + 1);
+        if (count <= (s.st_size - sizeof(*fat)) / sizeof(*architectures)) {
+            for (uint32_t i = 0; i < count; i++) {
+                struct fat_arch *arch = &architectures[i];
+                if (OSSwapInt32(arch->cputype) != CPU_TYPE_ARM64 ||
+                    OSSwapInt32(arch->cpusubtype) != CPU_SUBTYPE_ARM64E) {
+                    continue;
+                }
+                uint32_t offset = OSSwapInt32(arch->offset);
+                if (offset <= s.st_size && s.st_size - offset >= sizeof(struct mach_header_64)) {
+                    struct mach_header_64 *header = (struct mach_header_64 *)((uint8_t *)map + offset);
+                    if (header->magic == MH_MAGIC_64) {
+                        header->cpusubtype |= CPU_SUBTYPE_LIB64;
+                        arch->cpusubtype = htonl(header->cpusubtype);
+                        changed = YES;
+                    }
+                }
+                break;
+            }
+        }
+    }
+    if (changed) { msync(map, s.st_size, MS_SYNC); }
 	munmap(map, s.st_size);
 	close(fd);
 	return nil;

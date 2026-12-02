@@ -35,6 +35,13 @@ struct InstallerCompletionSmoke {
                                                       wasAbsent: false, receivedInstallEvent: true))
         precondition(!oldRegistration.confirmsInstall(expectedBuild: "4", previous: oldRegistration,
                                                        wasAbsent: false, receivedInstallEvent: true))
+        precondition(InstalledApplication.matchesBuild("42", expected: "42.0.0"))
+        precondition(InstalledApplication.matchesBuild(" 1.2 ", expected: "1.2.0"))
+        precondition(!InstalledApplication.matchesBuild("42", expected: "42.0.1"))
+        precondition(!InstalledApplication.matchesBuild("1..2", expected: "1.2"))
+        precondition(!InstalledApplication.matchesBuild("2a1", expected: "2"))
+        precondition(previous.confirmsInstall(expectedBuild: "3.0", previous: nil,
+                                              wasAbsent: false, receivedInstallEvent: true))
         print("Install completion regression checks passed.")
     }
 }
