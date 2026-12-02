@@ -199,7 +199,19 @@ struct InstallPreviewView: View {
 
     private var hasDeliveredPayload: Bool { packageBytes > 0 && deliveredBytes == packageBytes }
 
+    // Show the timed fallback in the card. Completion checks and history
+    // still use the actual iOS result.
+    private var showsInstallFallback: Bool {
+        guard isServerInstall, hasDeliveredPayload else { return false }
+        switch stage {
+        case .installing: return verificationDelayed
+        case .issue(_, let unconfirmed): return unconfirmed
+        default: return false
+        }
+    }
+
     private var statusIcon: String {
+        if showsInstallFallback { return "checkmark" }
         switch stage {
         case .packaging: return "shippingbox"
         case .preparing: return "antenna.radiowaves.left.and.right"
@@ -212,6 +224,7 @@ struct InstallPreviewView: View {
     }
 
     private var status: LocalizedStringKey {
+        if showsInstallFallback { return "Installed" }
         switch stage {
         case .packaging: return "Packaging IPA"
         case .preparing: return "Checking install connection"
@@ -220,11 +233,10 @@ struct InstallPreviewView: View {
             return installProgressStale ? "Waiting for iOS…" : "Sending app…"
         case .installing:
             if didOpenApp { return "App opened" }
-            if hasDeliveredPayload && verificationDelayed { return "Install result unavailable" }
             return "Installing…"
         case .completed: return isSharing ? "Exported" : "Installed"
         case .issue(_, let unconfirmed):
-            if unconfirmed { return didOpenApp ? "App opened" : "Install result unavailable" }
+            if unconfirmed { return "Transfer incomplete" }
             return "Installation failed"
         }
     }
@@ -233,12 +245,12 @@ struct InstallPreviewView: View {
         if lastManualCheck != nil && (hasDeliveredPayload || verificationDelayed || isInstallUnconfirmed) {
             return verificationReason
         }
+        if showsInstallFallback { return nil }
         switch stage {
         case .waitingForApproval: return "Confirm the system prompt to continue."
         case .transferring: return nil
         case .installing where hasDeliveredPayload:
             if didOpenApp { return "iOS opened the app. Its build is unavailable." }
-            if verificationDelayed { return "iOS has reported no install result yet. You can try opening the app." }
             return nil
         case .issue(let error, let unconfirmed):
             if unconfirmed && hasDeliveredPayload {
@@ -251,6 +263,7 @@ struct InstallPreviewView: View {
     }
 
     private var progress: Double? {
+        if showsInstallFallback { return 1 }
         switch stage {
         case .packaging: return viewModel.packageProgress
         case .transferring where !isServerInstall: return viewModel.uploadProgress
@@ -282,6 +295,7 @@ struct InstallPreviewView: View {
     }
 
     private var tint: Color {
+        if showsInstallFallback { return .green.opacity(0.72) }
         switch stage {
         case .completed: return .green.opacity(0.72)
         case .issue(_, false): return .red.opacity(0.8)
