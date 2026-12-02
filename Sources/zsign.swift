@@ -82,7 +82,8 @@ public enum Zsign {
 			customName,
 			customVersion,
 			adhoc,
-			removeProvision,
+            // The native engine writes the selected profile when this flag is true.
+            !removeProvision,
 			completion.map { callback in
 				{ success, error in
 					callback(success, error)
