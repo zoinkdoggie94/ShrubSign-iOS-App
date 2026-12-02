@@ -215,7 +215,9 @@ int zsign(
 		return -1;
 	}
 	
-	bool bEnableCache = true;
+	// This entry point always signs a freshly staged bundle. A cache keyed
+    // to the staging path cannot be reused by the next operation.
+    bool bEnableCache = false;
 	string strFolder = strPath;
 	
 	atimer.Reset();

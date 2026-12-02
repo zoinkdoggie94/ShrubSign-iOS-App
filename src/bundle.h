@@ -34,7 +34,20 @@ private:
 	bool GetSignFolderInfo(const string& strFolder, jvalue& jvNode, bool bGetName = false);
 
 private:
-	bool GenerateCodeResources(const string& strFolder, jvalue& jvCodeRes);
+	bool GenerateCodeResources(const string& strFolder, const string& executable, jvalue& jvCodeRes);
+    bool ResourceHashes(const string& path, string& sha1, string& sha256);
+    void InvalidateResourceHashes(const string& path);
+
+#ifdef __APPLE__
+    struct ResourceDigest {
+        off_t size;
+        timespec modified;
+        timespec changed;
+        string sha1;
+        string sha256;
+    };
+    map<pair<dev_t, ino_t>, ResourceDigest> m_resourceDigests;
+#endif
 
 private:
 	bool			m_bForceSign;

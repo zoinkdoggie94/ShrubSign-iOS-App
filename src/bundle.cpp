@@ -82,25 +82,20 @@ bool ZBundle::GetObjectsToSign(const string& strFolder, jvalue& jvInfo)
 {
 	vector<string> allBundles;
 	
-	std::function<void(const string&)> findAllBundles = [&](const string& currentPath) {
-		ZFile::EnumFolder(currentPath.c_str(), false, NULL, [&](bool bFolder, const string& strPath) {
-			if (bFolder) {
-				if (ZFile::IsPathSuffix(strPath, ".app") ||
-					ZFile::IsPathSuffix(strPath, ".appex") ||
-					ZFile::IsPathSuffix(strPath, ".framework") ||
-					ZFile::IsPathSuffix(strPath, ".xctest")) {
-					allBundles.push_back(strPath);
-					findAllBundles(strPath);
-				} else {
-					findAllBundles(strPath);
-				}
-			}
-			return false;
-		});
-	};
-	
-	findAllBundles(strFolder);
-	
+    ZFile::EnumFolder(strFolder.c_str(), true, NULL, [&](bool bFolder, const string& strPath) {
+        if (bFolder) {
+            if (ZFile::IsPathSuffix(strPath, ".app") ||
+                ZFile::IsPathSuffix(strPath, ".appex") ||
+                ZFile::IsPathSuffix(strPath, ".framework") ||
+                ZFile::IsPathSuffix(strPath, ".xctest")) {
+                allBundles.push_back(strPath);
+            }
+        } else if (ZFile::IsPathSuffix(strPath, ".dylib")) {
+            jvInfo["files"].push_back(strPath.substr(m_strAppFolder.size() + 1));
+        }
+        return false;
+    });
+
 	sort(allBundles.begin(), allBundles.end(), [](const string& a, const string& b) {
 		size_t depthA = count(a.begin(), a.end(), '/');
 		size_t depthB = count(b.begin(), b.end(), '/');
@@ -115,17 +110,51 @@ bool ZBundle::GetObjectsToSign(const string& strFolder, jvalue& jvInfo)
 		}
 	}
 	
-	ZFile::EnumFolder(strFolder.c_str(), true, NULL, [&](bool bFolder, const string& strPath) {
-		if (!bFolder && ZFile::IsPathSuffix(strPath, ".dylib")) {
-			jvInfo["files"].push_back(strPath.substr(m_strAppFolder.size() + 1));
-		}
-		return false;
-	});
-	
 	return true;
 }
 
-bool ZBundle::GenerateCodeResources(const string& strFolder, jvalue& jvCodeRes)
+bool ZBundle::ResourceHashes(const string& path, string& sha1, string& sha256)
+{
+#ifdef __APPLE__
+    struct stat attributes = {};
+    if (stat(path.c_str(), &attributes) == 0 && S_ISREG(attributes.st_mode) && attributes.st_size >= 65536) {
+        const auto key = make_pair(attributes.st_dev, attributes.st_ino);
+        const auto entry = m_resourceDigests.find(key);
+        if (entry != m_resourceDigests.end()) {
+            const auto& digest = entry->second;
+            if (digest.size == attributes.st_size &&
+                digest.modified.tv_sec == attributes.st_mtimespec.tv_sec &&
+                digest.modified.tv_nsec == attributes.st_mtimespec.tv_nsec &&
+                digest.changed.tv_sec == attributes.st_ctimespec.tv_sec &&
+                digest.changed.tv_nsec == attributes.st_ctimespec.tv_nsec) {
+                sha1 = digest.sha1;
+                sha256 = digest.sha256;
+                return true;
+            }
+        }
+        if (!ZSHA::SHABase64File(path.c_str(), sha1, sha256)) {
+            return false;
+        }
+        m_resourceDigests.insert_or_assign(key, ResourceDigest{
+            attributes.st_size, attributes.st_mtimespec, attributes.st_ctimespec, sha1, sha256
+        });
+        return true;
+    }
+#endif
+    return ZSHA::SHABase64File(path.c_str(), sha1, sha256);
+}
+
+void ZBundle::InvalidateResourceHashes(const string& path)
+{
+#ifdef __APPLE__
+    struct stat attributes = {};
+    if (stat(path.c_str(), &attributes) == 0) {
+        m_resourceDigests.erase(make_pair(attributes.st_dev, attributes.st_ino));
+    }
+#endif
+}
+
+bool ZBundle::GenerateCodeResources(const string& strFolder, const string& executable, jvalue& jvCodeRes)
 {
 	set<string> setFiles;
 	ZFile::EnumFolder(strFolder.c_str(), true, NULL, [&](bool bFolder, const string& strPath) {
@@ -137,13 +166,10 @@ bool ZBundle::GenerateCodeResources(const string& strFolder, jvalue& jvCodeRes)
 		return false;
 	});
 
-	jvalue jvInfo;
-	jvInfo.read_plist_from_file("%s/Info.plist", strFolder.c_str());
-	string strBundleExe = jvInfo["CFBundleExecutable"];
-
+    string strBundleExe = executable;
 #ifdef _WIN32
-	iconv ic;
-	strBundleExe = ic.U82A(strBundleExe);
+    iconv ic;
+    strBundleExe = ic.U82A(strBundleExe);
 #endif
 
 	setFiles.erase("_CodeSignature/CodeResources");
@@ -154,35 +180,28 @@ bool ZBundle::GenerateCodeResources(const string& strFolder, jvalue& jvCodeRes)
 	jvCodeRes["files2"] = jvalue(jvalue::E_OBJECT);
 
 	for (string strKey : setFiles) {
-		string strFile = strFolder + "/" + strKey;
-		string strSHA1Base64;
-		string strSHA256Base64;
-		ZSHA::SHABase64File(strFile.c_str(), strSHA1Base64, strSHA256Base64);
+        if (ZFile::IsPathSuffix(strKey, ".lproj/locversion.plist")) {
+            continue;
+        }
+        string strFile = strFolder + "/" + strKey;
+        string strSHA1Base64;
+        string strSHA256Base64;
+        if (!ResourceHashes(strFile, strSHA1Base64, strSHA256Base64)) {
+            ZLog::ErrorV(">>> Can't hash resource: %s\n", strFile.c_str());
+            return false;
+        }
 
 #ifdef _WIN32
 		strKey = ic.A2U8(strKey);
 #endif
 
-		bool bomit1 = false;
-		bool bomit2 = false;
-
-		if (ZFile::IsPathSuffix(strKey, ".lproj/locversion.plist")) {
-			bomit1 = true;
-			bomit2 = true;
-		}
-
-		if (ZFile::IsPathSuffix(strKey, ".DS_Store") || "Info.plist" == strKey || "PkgInfo" == strKey) {
-			bomit2 = true;
-		}
-
-		if (!bomit1) {
-			if (string::npos != strKey.rfind(".lproj/")) {
-				jvCodeRes["files"][strKey]["hash"] = "data:" + strSHA1Base64;
-				jvCodeRes["files"][strKey]["optional"] = true;
-			} else {
-				jvCodeRes["files"][strKey] = "data:" + strSHA1Base64;
-			}
-		}
+        bool bomit2 = ZFile::IsPathSuffix(strKey, ".DS_Store") || "Info.plist" == strKey || "PkgInfo" == strKey;
+        if (string::npos != strKey.rfind(".lproj/")) {
+            jvCodeRes["files"][strKey]["hash"] = "data:" + strSHA1Base64;
+            jvCodeRes["files"][strKey]["optional"] = true;
+        } else {
+            jvCodeRes["files"][strKey] = "data:" + strSHA1Base64;
+        }
 
 		if (!bomit2) {
 			jvCodeRes["files2"][strKey]["hash"] = "data:" + strSHA1Base64;
@@ -266,8 +285,10 @@ bool ZBundle::SignNode(jvalue& jvNode)
 		for (size_t i = 0; i < jvNode["files"].size(); i++) {
 			string strFile = jvNode["files"][i];
 			ZLog::PrintV(">>> SignFile: \t%s\n", strFile.c_str());
+            const string path = m_strAppFolder + "/" + strFile;
+            InvalidateResourceHashes(path);
 			ZMachO macho;
-			if (macho.InitV("%s/%s", m_strAppFolder.c_str(), strFile.c_str())) {
+			if (macho.Init(path.c_str())) {
 				if (!macho.Sign(m_pSignAsset, m_bForceSign, "", "", "", "")) {
 					signFailedFiles += strFile;
 					signFailedFiles += "\n";
@@ -315,6 +336,7 @@ bool ZBundle::SignNode(jvalue& jvNode)
 	}
 
 	string strExePath = strBaseFolder + "/" + strBundleExe;
+    InvalidateResourceHashes(strExePath);
 	ZLog::PrintV(">>> SignFolder: %s, (%s)\n", ("/" == strFolder) ? ZUtil::GetBaseName(m_strAppFolder.c_str()) : strFolder.c_str(), strBundleExe.c_str());
 
 	ZMachO macho;
@@ -335,7 +357,7 @@ bool ZBundle::SignNode(jvalue& jvNode)
 	}
 
 	if (m_bForceSign || jvCodeRes.is_null()) { // create
-		if (!GenerateCodeResources(strBaseFolder, jvCodeRes)) {
+		if (!GenerateCodeResources(strBaseFolder, strBundleExe, jvCodeRes)) {
 			ZLog::ErrorV(">>> Create CodeResources failed! %s\n", strBaseFolder.c_str());
 			return false;
 		}
@@ -366,6 +388,7 @@ bool ZBundle::SignNode(jvalue& jvNode)
 
 	string strCodeResData;
 	jvCodeRes.style_write_plist(strCodeResData);
+    InvalidateResourceHashes(strCodeResFile);
 	if (!ZFile::WriteFile(strCodeResFile.c_str(), strCodeResData)) {
 		ZLog::ErrorV("\tWriting CodeResources failed! %s\n", strCodeResFile.c_str());
 		return false;
@@ -554,10 +577,14 @@ bool ZBundle::SignFolder(ZSignAsset* pSignAsset,
 	}
 
 	string strCacheName;
-	ZSHA::SHA1Text(m_strAppFolder, strCacheName);
-	if (!ZFile::IsFileExistsV("./.zsign_cache/%s.json", strCacheName.c_str())) {
-		m_bForceSign = true;
-	}
+    if (bEnableCache) {
+        ZSHA::SHA1Text(m_strAppFolder, strCacheName);
+        if (!ZFile::IsFileExistsV("./.zsign_cache/%s.json", strCacheName.c_str())) {
+            m_bForceSign = true;
+        }
+    } else {
+        m_bForceSign = true;
+    }
 
 	jvalue jvRoot;
 	if (m_bForceSign) {
@@ -570,7 +597,7 @@ bool ZBundle::SignFolder(ZSignAsset* pSignAsset,
 		if (!GetObjectsToSign(m_strAppFolder, jvRoot)) {
 			return false;
 		}
-		GetNodeChangedFiles(jvRoot, excludeProvisioning);
+        if (bEnableCache) { GetNodeChangedFiles(jvRoot, excludeProvisioning); }
 	} else {
 		jvRoot.read_from_file("./.zsign_cache/%s.json", strCacheName.c_str());
 	}
