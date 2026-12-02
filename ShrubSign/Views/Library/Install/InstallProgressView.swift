@@ -52,13 +52,11 @@ struct InstallProgressView: View {
                 } else if showsActivity {
                     ProgressView()
                         .progressViewStyle(.linear)
-                        .tint(tint)
+                        .tint(.secondary)
                         .accessibilityLabel(status)
                 }
             }
-            .padding(14)
-            .frame(maxWidth: .infinity, minHeight: 104, alignment: .topLeading)
-            .background(Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 16))
+            .frame(maxWidth: .infinity, minHeight: 62, alignment: .topLeading)
         }
     }
 }

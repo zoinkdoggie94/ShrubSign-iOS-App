@@ -34,6 +34,8 @@ class ServerInstaller: Identifiable, ObservableObject {
         let id: UUID
         let package: URL
         var html: String?
+        var delivery: PayloadDelivery
+        var transfers: [UUID: Range<Int>] = [:]
         var payloadRequested = false
         var lastPayloadActivity: TimeInterval?
     }
@@ -156,6 +158,10 @@ class ServerInstaller: Identifiable, ObservableObject {
               FileManager.default.isReadableFile(atPath: fileURL.path) else {
             throw ShrubInstallError.missingPackage
         }
+        guard let fileSize = try fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize, fileSize > 0 else {
+            throw ShrubInstallError.missingPackage
+        }
+        let delivery = PayloadDelivery(totalBytes: fileSize)
         guard let bundleID = packageIdentity?.identifier, !bundleID.hasPrefix("com.shrubsign.unknown") else {
             throw ShrubInstallError.missingBundleIdentifier
         }
@@ -163,7 +169,7 @@ class ServerInstaller: Identifiable, ObservableObject {
         activeMode = nil
         systemInstallURL = nil
         let token = UUID()
-        _setAttempt(Attempt(id: token, package: fileURL))
+        _setAttempt(Attempt(id: token, package: fileURL, delivery: delivery))
         let manifest: URL
         switch mode {
         case .fullyLocal:
@@ -183,7 +189,7 @@ class ServerInstaller: Identifiable, ObservableObject {
         try Task.checkCancellation()
         systemInstallURL = URL(string: Self.iTunesLink(manifest.absoluteString))
         let page = _endpoint("/install", secure: activeMode == .fullyLocal, token: token, host: PersonalSSL.host)
-        _setAttempt(Attempt(id: token, package: fileURL, html: _installPage(manifest: manifest, token: token)))
+        _setAttempt(Attempt(id: token, package: fileURL, html: _installPage(manifest: manifest, token: token), delivery: delivery))
         return page
     }
 
@@ -316,6 +322,12 @@ class ServerInstaller: Identifiable, ObservableObject {
         return _attempt?.lastPayloadActivity
     }
 
+    var payloadDelivery: PayloadDelivery? {
+        _attemptLock.lock()
+        defer { _attemptLock.unlock() }
+        return _attempt?.delivery
+    }
+
     private func _setAttempt(_ attempt: Attempt?) {
         _attemptLock.lock()
         defer { _attemptLock.unlock() }
@@ -329,12 +341,32 @@ class ServerInstaller: Identifiable, ObservableObject {
         return _attempt
     }
 
-    private func _recordPayloadActivity(_ token: UUID, started: Bool) {
+    private func _beginPayloadResponse(_ token: UUID, id: UUID, bytes: Range<Int>?) -> Bool {
         _attemptLock.lock()
         defer { _attemptLock.unlock() }
-        guard _attempt?.id == token else { return }
-        if started { _attempt?.payloadRequested = true }
+        guard _attempt?.id == token else { return false }
+        let isFirst = _attempt?.payloadRequested == false
+        _attempt?.payloadRequested = true
+        _attempt?.transfers[id] = bytes
         _attempt?.lastPayloadActivity = ProcessInfo.processInfo.systemUptime
+        return isFirst
+    }
+
+    private func _finishPayloadResponse(_ token: UUID, id: UUID, succeeded: Bool) {
+        _attemptLock.lock()
+        guard var attempt = _attempt, attempt.id == token,
+              let bytes = attempt.transfers.removeValue(forKey: id) else {
+            _attemptLock.unlock()
+            return
+        }
+        let wasComplete = attempt.delivery.isComplete
+        if succeeded {
+            attempt.delivery.record(bytes)
+            attempt.lastPayloadActivity = ProcessInfo.processInfo.systemUptime
+        }
+        _attempt = attempt
+        _attemptLock.unlock()
+        if !wasComplete && attempt.delivery.isComplete { _updateStatus(.installing, token: token) }
     }
 
     private func _configureRoutes(_ server: Application, secure: Bool) {
@@ -352,17 +384,19 @@ class ServerInstaller: Identifiable, ObservableObject {
                 ], body: .init(data: self._manifestData(token: token)))
 
             case "/payload.ipa" where attempt.html != nil:
-                let shouldReportDownload = !attempt.payloadRequested
+                let responseID = UUID()
                 let response = req.fileio.streamFile(at: attempt.package.path) { [weak self] result in
-                    guard case .success = result, req.method == .GET else { return }
-                    self?._recordPayloadActivity(token, started: false)
-                    if !req.headers.contains(name: .range) {
-                        self?._updateStatus(.installing, token: token)
+                    switch result {
+                    case .success: self?._finishPayloadResponse(token, id: responseID, succeeded: true)
+                    case .failure: self?._finishPayloadResponse(token, id: responseID, succeeded: false)
                     }
                 }
                 if req.method == .GET, response.status == .ok || response.status == .partialContent {
-                    self._recordPayloadActivity(token, started: true)
-                    if shouldReportDownload { self._updateStatus(.sendingPayload, token: token) }
+                    let bytes = attempt.delivery.responseBytes(partial: response.status == .partialContent,
+                                                               contentRange: response.headers.first(name: .contentRange))
+                    if self._beginPayloadResponse(token, id: responseID, bytes: bytes) {
+                        self._updateStatus(.sendingPayload, token: token)
+                    }
                 }
                 response.headers.replaceOrAdd(name: .cacheControl, value: "no-store")
                 return response

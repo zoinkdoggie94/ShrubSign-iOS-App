@@ -42,6 +42,20 @@ struct InstallerCompletionSmoke {
         precondition(!InstalledApplication.matchesBuild("2a1", expected: "2"))
         precondition(previous.confirmsInstall(expectedBuild: "3.0", previous: nil,
                                               wasAbsent: false, receivedInstallEvent: true))
+        var delivery = PayloadDelivery(totalBytes: 100)
+        precondition(!delivery.isComplete && delivery.deliveredBytes == 0)
+        precondition(delivery.responseBytes(partial: false, contentRange: nil) == 0..<100)
+        precondition(delivery.responseBytes(partial: true, contentRange: "bytes 30-59/100") == 30..<60)
+        precondition(delivery.responseBytes(partial: true, contentRange: "bytes 30-59/120") == nil)
+        precondition(delivery.responseBytes(partial: true, contentRange: "bytes 0-100/100") == nil)
+        delivery.record(30..<60)
+        delivery.record(10..<40)
+        delivery.record(30..<60)
+        precondition(delivery.deliveredBytes == 50 && !delivery.isComplete)
+        delivery.record(60..<100)
+        precondition(delivery.deliveredBytes == 90 && !delivery.isComplete)
+        delivery.record(0..<10)
+        precondition(delivery.isComplete && delivery.deliveredBytes == 100)
         print("Install completion regression checks passed.")
     }
 }

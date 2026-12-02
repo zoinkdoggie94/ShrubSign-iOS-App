@@ -11,6 +11,7 @@ import NimbleViews
 
 // MARK: - View
 struct LibraryView: View {
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.dynamicTypeSize) private var dynamicType
 	@StateObject var downloadManager = DownloadManager.shared
@@ -269,12 +270,12 @@ extension LibraryView {
     private func _installPresentation<Content: View>(@ViewBuilder content: () -> Content) -> some View {
         if #available(iOS 18, *), horizontalSizeClass == .regular {
             if dynamicType.isAccessibilitySize {
-                content().presentationSizing(.form)
+                content().presentationSizing(.form).presentationBackground(installBackground)
             } else {
                 content()
                     .frame(width: 380)
                     .presentationSizing(.fitted)
-                    .presentationBackground(Color(uiColor: .secondarySystemBackground))
+                    .presentationBackground(installBackground)
                     .presentationDragIndicator(.hidden)
             }
         } else {
@@ -282,6 +283,11 @@ extension LibraryView {
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
         }
+    }
+
+    private var installBackground: Color {
+        colorScheme == .dark ? Color(red: 0.072, green: 0.081, blue: 0.077)
+                             : Color(uiColor: .systemBackground)
     }
 
     @ViewBuilder

@@ -52,7 +52,7 @@ jobs:
       - name: Test install completion
         run: |
           test_dir=$(mktemp -d)
-          xcrun swiftc             NimbleKit/Sources/NimbleExtensions/UIApplication/InstalledApplication.swift             scripts/installer_completion_smoke.swift             -o "$test_dir/installer-completion"
+          xcrun swiftc             NimbleKit/Sources/NimbleExtensions/UIApplication/InstalledApplication.swift ShrubSign/Backend/Server/PayloadDelivery.swift scripts/installer_completion_smoke.swift             -o "$test_dir/installer-completion"
           "$test_dir/installer-completion"
 
       - name: Test catalog normalization

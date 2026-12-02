@@ -37,6 +37,8 @@ struct InstallPreviewView: View {
     @State private var lastProgressAt: TimeInterval?
     @State private var installProgressStale = false
     @State private var verificationDelayed = false
+    @State private var deliveredBytes = 0
+    @State private var packageBytes = 0
     @State private var payloadRequested = false
     @State private var confirmManualCompletion = false
     @State private var started = false
@@ -111,6 +113,7 @@ struct InstallPreviewView: View {
                 ShrubInstallReadiness.shared.refresh()
                 if PersonalSSL.isTrusted() { profileMessage = "Local profile trusted. Tap Try again to continue." }
             } else if handedOff, recordID != nil {
+                updatePayloadDelivery()
                 if !checkInstalled() { updateVerificationStatus() }
             }
         }
@@ -134,13 +137,14 @@ struct InstallPreviewView: View {
                 } label: {
                     Image(systemName: "ellipsis")
                         .font(.system(size: 19, weight: .semibold))
-                        .foregroundStyle(.primary)
+                        .foregroundStyle(.secondary)
                         .frame(width: 48, height: 48)
-                        .background(Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 14))
+                        .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 14))
                 }
                 .accessibilityLabel("Installation options")
             }
         }
+        .tint(.primary)
         .padding(20)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -155,14 +159,17 @@ struct InstallPreviewView: View {
             if onFinished == nil { primaryButton("Done") { dismiss() } }
         case .issue(let error, let unconfirmed):
             if unconfirmed && payloadRequested {
-                primaryButton("Check again", action: checkAgain)
+                if hasDeliveredPayload, onFinished == nil { primaryButton("Done") { dismiss() } }
+                else { primaryButton("Check again", action: checkAgain) }
             } else if case .selfInstall? = error as? ShrubInstallError {
                 primaryButton("Close") { dismiss() }
             } else {
                 primaryButton("Try again") { retry() }
             }
         default:
-            if verificationDelayed {
+            if hasDeliveredPayload && onFinished == nil {
+                primaryButton("Done") { dismiss() }
+            } else if verificationDelayed {
                 primaryButton("Check again", action: checkAgain)
             } else if onFinished == nil {
                 primaryButton("Close") { dismiss() }
@@ -176,22 +183,25 @@ struct InstallPreviewView: View {
         Button(action: action) {
             Text(title)
                 .font(.body.weight(.semibold))
-                .padding(.vertical, 6)
-                .frame(maxWidth: .infinity, minHeight: 36)
+                .foregroundStyle(.primary)
+                .frame(maxWidth: .infinity, minHeight: 48)
+                .padding(.horizontal, 12)
+                .background(Color.primary.opacity(0.10), in: RoundedRectangle(cornerRadius: 14))
         }
-        .buttonStyle(.borderedProminent)
-        .buttonBorderShape(.roundedRectangle(radius: 14))
+        .buttonStyle(.plain)
     }
+
+    private var hasDeliveredPayload: Bool { packageBytes > 0 && deliveredBytes == packageBytes }
 
     private var statusIcon: String {
         switch stage {
         case .packaging: return "shippingbox"
         case .preparing: return "antenna.radiowaves.left.and.right"
         case .waitingForApproval: return "arrow.down.app"
-        case .transferring: return verificationDelayed ? "clock" : installProgressStale ? "checkmark.magnifyingglass" : "arrow.down"
-        case .installing: return verificationDelayed ? "clock" : "checkmark.magnifyingglass"
+        case .transferring: return installProgressStale ? "clock" : "arrow.down"
+        case .installing: return hasDeliveredPayload ? "arrow.down.app" : "clock"
         case .completed: return "checkmark"
-        case .issue: return "exclamationmark"
+        case .issue(_, let unconfirmed): return unconfirmed ? "clock" : "exclamationmark"
         }
     }
 
@@ -201,25 +211,27 @@ struct InstallPreviewView: View {
         case .preparing: return "Checking install connection"
         case .waitingForApproval: return "Waiting for iOS approval"
         case .transferring:
-            if verificationDelayed { return "Install status unconfirmed" }
-            return installProgressStale ? "Checking installation…" : "Sending app to iOS…"
+            return installProgressStale ? "Waiting for iOS…" : "Sending app…"
         case .installing:
-            if verificationDelayed { return "Install status unconfirmed" }
-            return isServerInstall ? "Checking installation…" : "Installing…"
+            return hasDeliveredPayload ? "IPA sent" : "Installing…"
         case .completed: return isSharing ? "Exported" : "Installed"
-        case .issue(_, let unconfirmed): return unconfirmed ? "Install unconfirmed" : "Installation failed"
+        case .issue(_, let unconfirmed):
+            if unconfirmed { return hasDeliveredPayload ? "IPA sent" : "Waiting for iOS" }
+            return "Installation failed"
         }
     }
 
     private var detail: String? {
-        if lastManualCheck != nil && (verificationDelayed || isInstallUnconfirmed) {
+        if lastManualCheck != nil && (hasDeliveredPayload || verificationDelayed || isInstallUnconfirmed) {
             return verificationReason
         }
         switch stage {
         case .waitingForApproval: return "Confirm the system prompt to continue."
-        case .transferring, .installing:
-            return verificationDelayed ? "ShrubSign will keep checking with iOS." : nil
-        case .issue(let error, _): return profileMessage ?? error.localizedDescription
+        case .transferring: return nil
+        case .installing where hasDeliveredPayload: return "iOS finishes installing the app in the background."
+        case .issue(let error, let unconfirmed):
+            if unconfirmed && hasDeliveredPayload { return "Check the app on your Home Screen." }
+            return profileMessage ?? error.localizedDescription
         default: return nil
         }
     }
@@ -228,9 +240,13 @@ struct InstallPreviewView: View {
         switch stage {
         case .packaging: return viewModel.packageProgress
         case .transferring where !isServerInstall: return viewModel.uploadProgress
-        case .installing, .transferring:
-            return !installProgressStale && viewModel.installProgress > 0 ? min(viewModel.installProgress, 0.99) : nil
+        case .transferring, .installing:
+            if isServerInstall, packageBytes > 0, deliveredBytes > 0 {
+                return Double(deliveredBytes) / Double(packageBytes)
+            }
+            return !isServerInstall && viewModel.installProgress > 0 ? min(viewModel.installProgress, 0.99) : nil
         case .completed where !isSharing: return 1
+        case .issue(_, true) where hasDeliveredPayload: return 1
         default: return nil
         }
     }
@@ -244,15 +260,15 @@ struct InstallPreviewView: View {
         switch stage {
         case .completed, .issue: return false
         case .waitingForApproval: return openingSystemPrompt || openingSafari
-        default: return !verificationDelayed
+        default: return true
         }
     }
 
     private var tint: Color {
         switch stage {
-        case .completed: return .green
-        case .issue(_, let unconfirmed): return unconfirmed ? .orange : .red
-        default: return verificationDelayed ? .orange : .secondary
+        case .completed: return .green.opacity(0.72)
+        case .issue(_, false): return .red.opacity(0.8)
+        default: return .secondary
         }
     }
 
@@ -273,7 +289,8 @@ struct InstallPreviewView: View {
         if let shareURL, case .completed = stage {
             ShareLink(item: shareURL)
         }
-        if verificationDelayed || isInstallUnconfirmed {
+        if hasDeliveredPayload || verificationDelayed || isInstallUnconfirmed {
+            Button("Check install status", systemImage: "arrow.clockwise", action: checkAgain)
             Button("I verified the app opens", systemImage: "checkmark") { confirmManualCompletion = true }
         }
         if case .issue(let error, _) = stage {
@@ -301,6 +318,7 @@ struct InstallPreviewView: View {
             "Expected build \(installer.packageIdentity?.build ?? "unknown")",
             "Observed build \(observedBuild ?? "unavailable")",
             "IPA requested \(payloadRequested || installer.hasPayloadRequest ? "yes" : "no")",
+            "IPA delivered \(deliveredBytes) / \(packageBytes) bytes",
             "Install observer \(installObservation == nil ? "unavailable" : "attached")",
             "Install event received \(sawInstallEvent ? "yes" : "no")",
             verificationReason
@@ -326,6 +344,7 @@ struct InstallPreviewView: View {
         switch status {
         case .sendingPayload, .installing:
             showsInstallBrowser = false
+            updatePayloadDelivery()
             if case .installing = status {
                 stage = .installing
             } else if case .installing = stage {
@@ -536,6 +555,8 @@ struct InstallPreviewView: View {
         sawRegistrationDisappear = false
         installProgressStale = false
         verificationDelayed = false
+        deliveredBytes = 0
+        packageBytes = 0
         handoffDate = nil
         sawInstallEvent = false
         eventRegistration = nil
@@ -588,6 +609,7 @@ struct InstallPreviewView: View {
                         viewModel.installProgress = min(raw, 1)
                         lastProgressAt = now
                     }
+                    updatePayloadDelivery()
                     updateVerificationStatus()
                 }
                 if registrationOnly && now >= deadline { return }
@@ -596,6 +618,12 @@ struct InstallPreviewView: View {
                 catch { return }
             }
         }
+    }
+
+    private func updatePayloadDelivery() {
+        guard let delivery = installer.payloadDelivery else { return }
+        if packageBytes != delivery.totalBytes { packageBytes = delivery.totalBytes }
+        if deliveredBytes != delivery.deliveredBytes { deliveredBytes = delivery.deliveredBytes }
     }
 
     private func updateVerificationStatus() {
@@ -664,7 +692,7 @@ struct InstallPreviewView: View {
     }
 
     private func markInstalledManually() {
-        guard payloadRequested, installProgressStale || isInstallUnconfirmed else { return }
+        guard payloadRequested, hasDeliveredPayload || installProgressStale || isInstallUnconfirmed else { return }
         finish(nil, verifiedByUser: true)
     }
 
@@ -717,7 +745,9 @@ struct InstallPreviewView: View {
         preparation = nil
         if let recordID {
             if !isInstallUnconfirmed {
-                ShrubSigningCenter.shared.finish(id: recordID, error: ShrubInstallError.installSheetClosed, unconfirmed: true)
+                ShrubSigningCenter.shared.finish(id: recordID,
+                    error: hasDeliveredPayload ? nil : ShrubInstallError.installSheetClosed,
+                    unconfirmed: true, detail: hasDeliveredPayload ? "IPA sent. iOS did not report installation completion." : nil)
             }
             self.recordID = nil
         }
