@@ -15,7 +15,7 @@ concurrency:
 jobs:
   build:
     name: Build & Release
-    runs-on: ${{ github.ref == 'refs/heads/main' && 'macos-26' || 'macos-15' }}
+    runs-on: ${{ github.ref == 'refs/heads/main' && 'macos-26' || 'macos-15-intel' }}
 
     steps:
       - name: Checkout Code
@@ -43,10 +43,10 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/ShrubSign/Build
-          key: shrubsign-compiled-${{ github.ref == 'refs/heads/main' && 'macos26' || 'macos15-xcode263' }}-v2-${{ hashFiles('ShrubSign.xcodeproj/project.pbxproj', 'makefile') }}-${{ github.sha }}
+          key: shrubsign-compiled-${{ github.ref == 'refs/heads/main' && 'macos26' || 'macos15-intel-xcode263' }}-v2-${{ hashFiles('ShrubSign.xcodeproj/project.pbxproj', 'makefile') }}-${{ github.sha }}
           restore-keys: |
-            shrubsign-compiled-${{ github.ref == 'refs/heads/main' && 'macos26' || 'macos15-xcode263' }}-v2-${{ hashFiles('ShrubSign.xcodeproj/project.pbxproj', 'makefile') }}-
-            shrubsign-compiled-${{ github.ref == 'refs/heads/main' && 'macos26' || 'macos15-xcode263' }}-v2-
+            shrubsign-compiled-${{ github.ref == 'refs/heads/main' && 'macos26' || 'macos15-intel-xcode263' }}-v2-${{ hashFiles('ShrubSign.xcodeproj/project.pbxproj', 'makefile') }}-
+            shrubsign-compiled-${{ github.ref == 'refs/heads/main' && 'macos26' || 'macos15-intel-xcode263' }}-v2-
 
       - name: Test install completion
         run: |
