@@ -5,7 +5,8 @@ Use a development device and a test app you own, signed and distributed through 
 - [ ] Build for the minimum supported OS and latest supported iOS/iPadOS.
 - [ ] Start an install and cancel the system prompt: no confirmed-success result.
 - [ ] Observe a transfer that never produces a completion result: the status remains unconfirmed.
-- [ ] Verify the app opens, then explicitly confirm: history identifies the confirmation as user-reported.
+- [ ] Verify that no manual success-confirmation action exists in the installation screen.
+- [ ] Start a new attempt after a timeout; verify an old watchdog cannot finish the new attempt.
 - [ ] Verify an installer success event is labeled installer-reported or unconfirmed, not independent proof that the app opens.
 - [ ] Close the installation sheet, relaunch, and check that unfinished history remains honest.
 - [ ] Repeat with multiple apps; verify bulk summaries do not claim independent verification.
