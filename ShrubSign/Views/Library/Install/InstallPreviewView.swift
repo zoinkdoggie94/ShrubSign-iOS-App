@@ -22,9 +22,7 @@ struct InstallPreviewView: View {
     @State private var recordID: UUID?
     @State private var preparation: Task<Void, Never>?
     @State private var watchdog: Task<Void, Never>?
-    @State private var userConfirmed = false
     @State private var payloadRequested = false
-    @State private var confirmManualCompletion = false
     @State private var started = false
     @State private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
     @State private var handedOff = false
@@ -72,12 +70,6 @@ struct InstallPreviewView: View {
             }
         }
         .onReceive(viewModel.$status, perform: handle)
-        .alert("Mark app installed?", isPresented: $confirmManualCompletion) {
-            Button("Mark Installed", action: markInstalledManually)
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Open the app from your Home Screen first. Mark it installed here once you’ve verified it opens.")
-        }
         .onChange(of: scenePhase) { phase in
             guard phase == .active else { return }
             if case .issue = stage, profileMessage != nil {
@@ -136,10 +128,6 @@ struct InstallPreviewView: View {
                         .buttonStyle(.bordered)
                 }
             }
-            if isServerInstall && handedOff && (isInstallUnconfirmed || isAwaitingSystemResult) {
-                Button("I verified the app opens") { confirmManualCompletion = true }
-                    .buttonStyle(.bordered)
-            }
         }
         .controlSize(.large)
         .padding(24)
@@ -154,7 +142,7 @@ struct InstallPreviewView: View {
         case .waitingForApproval: return "Waiting for iOS approval"
         case .transferring: return "Sending app to iOS"
         case .installing: return isServerInstall ? "Waiting for iOS result" : "Installing in iOS"
-        case .completed: return isSharing ? "Exported" : (userConfirmed ? "Confirmed by you" : "Installer reported completion")
+        case .completed: return isSharing ? "Exported" : "Installer reported completion"
         case .issue(_, let unconfirmed): return unconfirmed ? "Install unconfirmed" : "Installation failed"
         }
     }
@@ -164,7 +152,7 @@ struct InstallPreviewView: View {
         case .waitingForApproval: return "Tap Install on the install page and confirm the iOS prompt."
         case .transferring: return isServerInstall ? "Transfer is not proof of installation." : nil
         case .installing: return isServerInstall ? "iOS does not provide a verified completion result here. Check the app on your Home Screen." : nil
-        case .completed where !isSharing && !userConfirmed:
+        case .completed where !isSharing:
             return "The installer reported success; app launch has not been independently verified."
         default: return nil
         }
@@ -177,11 +165,6 @@ struct InstallPreviewView: View {
         case .installing where !isServerInstall && viewModel.installProgress > 0: return min(viewModel.installProgress, 0.99)
         default: return nil
         }
-    }
-
-    private var isAwaitingSystemResult: Bool {
-        if case .installing = stage { return true }
-        return false
     }
 
     private var isInstallUnconfirmed: Bool {
@@ -419,7 +402,6 @@ struct InstallPreviewView: View {
         profileMessage = nil
         copiedError = false
         payloadRequested = false
-        userConfirmed = false
         viewModel.installProgress = 0
         viewModel.uploadProgress = 0
         viewModel.status = .none
@@ -441,27 +423,22 @@ struct InstallPreviewView: View {
 
     private func startWatchdog(seconds: UInt64, waitingForApproval: Bool) {
         watchdog?.cancel()
+        let attemptID = recordID
         watchdog = Task { @MainActor in
             do { try await Task.sleep(nanoseconds: seconds * 1_000_000_000) }
             catch { return }
+            guard !Task.isCancelled, let attemptID, recordID == attemptID else { return }
             let error: ShrubInstallError = waitingForApproval ? .handoffTimedOut : .completionUnconfirmed
             finish(error, unconfirmed: true)
         }
     }
 
-    private func markInstalledManually() {
-        guard handedOff, isAwaitingSystemResult || isInstallUnconfirmed else { return }
-        finish(nil, verifiedByUser: true)
-    }
-
-    private func finish(_ error: Error?, unconfirmed: Bool = false, verifiedByUser: Bool = false) {
+    private func finish(_ error: Error?, unconfirmed: Bool = false) {
         if !isSharing, recordID == nil { return }
         if let recordID {
-            ShrubSigningCenter.shared.finish(id: recordID, error: error, unconfirmed: unconfirmed,
-                                              verifiedByUser: verifiedByUser)
+            ShrubSigningCenter.shared.finish(id: recordID, error: error, unconfirmed: unconfirmed)
         }
-        if !unconfirmed { recordID = nil }
-        userConfirmed = verifiedByUser
+        recordID = nil
         stopMonitoring()
         if let error {
             stage = .issue(error, unconfirmed: unconfirmed)
