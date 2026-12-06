@@ -83,8 +83,8 @@ struct BulkInstallPreviewView: View {
             Text("Bulk install finished")
                 .font(.headline)
             Text(failures == 0
-                 ? "\(_results.count) app(s) installed."
-                 : "\(_results.count - failures) installed, \(failures) failed.")
+                 ? "\(_results.count) app(s) reported complete."
+                 : "\(_results.count - failures) reported complete, \(failures) skipped or failed.")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
 
