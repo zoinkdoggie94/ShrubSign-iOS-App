@@ -22,9 +22,13 @@ class Download: Identifiable, @unchecked Sendable, ObservableObject {
 	
 	var overallProgress: Double {
 		onlyArchiving
-		? unpackageProgress
-		: (0.3 * unpackageProgress) + (0.7 * progress)
+		? Self.boundedProgress(unpackageProgress)
+		: (0.3 * Self.boundedProgress(unpackageProgress)) + (0.7 * Self.boundedProgress(progress))
 	}
+
+	static func boundedProgress(_ value: Double) -> Double {
+        value.isFinite ? min(max(value, 0), 1) : 0
+    }
 
 	var formattedFileSize: String {
 		return totalBytes.formattedByteCount
@@ -32,14 +36,14 @@ class Download: Identifiable, @unchecked Sendable, ObservableObject {
 	
 	var progressText: String {
 		if unpackageProgress > 0 || onlyArchiving {
-            return "Extracting · \(Int(min(max(unpackageProgress, 0), 1) * 100))%"
+            return "Extracting · \(Int(Self.boundedProgress(unpackageProgress) * 100))%"
         }
         if totalBytes <= 0 {
             return "\(bytesDownloaded.formattedByteCount) downloaded"
         }
 		let downloadedStr = bytesDownloaded.formattedByteCount
 		let totalStr = totalBytes.formattedByteCount
-		return "Downloading · \(downloadedStr) / \(totalStr) (\(Int(min(max(progress, 0), 1) * 100))%)"
+		return "Downloading · \(downloadedStr) / \(totalStr) (\(Int(Self.boundedProgress(progress) * 100))%)"
 	}
     var task: URLSessionDownloadTask?
     var resumeData: Data?
@@ -113,6 +117,7 @@ class DownloadManager: NSObject, ObservableObject {
 		from url: URL,
 		id: String = UUID().uuidString
 	) -> Download {
+        if let existing = getDownload(by: id) { return existing }
         if let existingDownload = downloads.first(where: { $0.url == url }) {
             if let task = existingDownload.task {
                 switch task.state {
@@ -300,8 +305,9 @@ extension DownloadManager: URLSessionDownloadDelegate {
         guard let download = getDownloadTask(by: downloadTask) else { return }
         
         DispatchQueue.main.async {
+            guard self.getDownload(by: download.id) === download else { return }
             download.progress = totalBytesExpectedToWrite > 0
-			? Double(totalBytesWritten) / Double(totalBytesExpectedToWrite)
+			? Download.boundedProgress(Double(totalBytesWritten) / Double(totalBytesExpectedToWrite))
 			: 0
             download.bytesDownloaded = totalBytesWritten
             download.totalBytes = totalBytesExpectedToWrite
