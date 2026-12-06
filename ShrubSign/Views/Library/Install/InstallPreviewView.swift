@@ -42,7 +42,6 @@ struct InstallPreviewView: View {
     @State private var didOpenApp = false
     @State private var packageBytes = 0
     @State private var payloadRequested = false
-    @State private var confirmManualCompletion = false
     @State private var started = false
     @State private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
     @State private var handedOff = false
@@ -102,12 +101,6 @@ struct InstallPreviewView: View {
             Button("Close", role: .cancel) {}
         } message: {
             Text(diagnostics)
-        }
-        .alert("Mark app installed?", isPresented: $confirmManualCompletion) {
-            Button("Mark Installed", action: markInstalledManually)
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Open the app from your Home Screen first. Mark it installed here once you’ve verified it opens.")
         }
         .onChange(of: scenePhase) { phase in
             guard phase == .active else { return }
@@ -211,7 +204,7 @@ struct InstallPreviewView: View {
     }
 
     private var statusIcon: String {
-        if showsInstallFallback { return "checkmark" }
+        if showsInstallFallback { return "clock" }
         switch stage {
         case .packaging: return "shippingbox"
         case .preparing: return "antenna.radiowaves.left.and.right"
@@ -224,7 +217,7 @@ struct InstallPreviewView: View {
     }
 
     private var status: LocalizedStringKey {
-        if showsInstallFallback { return "Installed" }
+        if showsInstallFallback { return "Transfer complete" }
         switch stage {
         case .packaging: return "Packaging IPA"
         case .preparing: return "Checking install connection"
@@ -234,9 +227,9 @@ struct InstallPreviewView: View {
         case .installing:
             if didOpenApp { return "App opened" }
             return "Installing…"
-        case .completed: return isSharing ? "Exported" : "Installed"
+        case .completed: return isSharing ? "Exported" : "Installer reported completion"
         case .issue(_, let unconfirmed):
-            if unconfirmed { return "Transfer incomplete" }
+            if unconfirmed { return "Installation result pending" }
             return "Installation failed"
         }
     }
@@ -245,7 +238,7 @@ struct InstallPreviewView: View {
         if lastManualCheck != nil && (hasDeliveredPayload || verificationDelayed || isInstallUnconfirmed) {
             return verificationReason
         }
-        if showsInstallFallback { return nil }
+        if showsInstallFallback { return "Waiting for the installation result." }
         switch stage {
         case .waitingForApproval: return "Confirm the system prompt to continue."
         case .transferring: return nil
@@ -263,7 +256,7 @@ struct InstallPreviewView: View {
     }
 
     private var progress: Double? {
-        if showsInstallFallback { return 1 }
+        if showsInstallFallback { return nil }
         switch stage {
         case .packaging: return viewModel.packageProgress
         case .transferring where !isServerInstall: return viewModel.uploadProgress
@@ -295,7 +288,7 @@ struct InstallPreviewView: View {
     }
 
     private var tint: Color {
-        if showsInstallFallback { return .green.opacity(0.72) }
+        if showsInstallFallback { return .secondary }
         switch stage {
         case .completed: return .green.opacity(0.72)
         case .issue(_, false): return .red.opacity(0.8)
@@ -323,7 +316,6 @@ struct InstallPreviewView: View {
         if hasDeliveredPayload || verificationDelayed || isInstallUnconfirmed {
             Button("Check install status", systemImage: "arrow.clockwise", action: checkAgain)
             if onFinished == nil { Button("Done") { dismiss() } }
-            Button("I verified the app opens", systemImage: "checkmark") { confirmManualCompletion = true }
         }
         if case .issue(let error, _) = stage {
             if isServerInstall {
@@ -635,9 +627,11 @@ struct InstallPreviewView: View {
 
     private func startWatchdog(seconds: UInt64, waitingForApproval: Bool) {
         watchdog?.cancel()
+        let attemptID = recordID
         watchdog = Task { @MainActor in
             do { try await Task.sleep(nanoseconds: seconds * 1_000_000_000) }
             catch { return }
+            guard !Task.isCancelled, let attemptID, recordID == attemptID else { return }
             if checkInstalled() { return }
             let error: ShrubInstallError = waitingForApproval ? .handoffTimedOut : .completionUnconfirmed
             finish(error, unconfirmed: !waitingForApproval)
@@ -761,16 +755,11 @@ struct InstallPreviewView: View {
         if observedBuild != build { observedBuild = build }
     }
 
-    private func markInstalledManually() {
-        guard payloadRequested, hasDeliveredPayload || installProgressStale || isInstallUnconfirmed else { return }
-        finish(nil, verifiedByUser: true)
-    }
-
-    private func finish(_ error: Error?, unconfirmed: Bool = false, verifiedByUser: Bool = false) {
+    private func finish(_ error: Error?, unconfirmed: Bool = false) {
         if !isSharing, recordID == nil { return }
         if let recordID {
             ShrubSigningCenter.shared.finish(id: recordID, error: error, unconfirmed: unconfirmed,
-                                              verifiedByUser: verifiedByUser, detail: isServerInstall ? verificationReason : nil)
+                                              detail: isServerInstall ? verificationReason : nil)
         }
         if !unconfirmed { recordID = nil }
         stopMonitoring()

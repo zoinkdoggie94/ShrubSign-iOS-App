@@ -59,7 +59,7 @@ struct DownloadButtonView: View {
 		}
 		.onAppear(perform: setupObserver)
 		.onDisappear { cancellable?.cancel() }
-		.onChange(of: downloadManager.downloads.description) { _ in
+		.onChange(of: downloadManager.downloads.map(\.id)) { _ in
 			setupObserver()
 		}
 		.animation(.easeInOut(duration: 0.3), value: downloadManager.getDownload(by: app.currentUniqueId) != nil)
@@ -78,8 +78,12 @@ struct DownloadButtonView: View {
 			download.$unpackageProgress
 		)
 
-		cancellable = publisher.sink { _, _ in
-			downloadProgress = download.overallProgress
-		}
+		cancellable = publisher
+            .receive(on: DispatchQueue.main)
+            .sink { transfer, extraction in
+                downloadProgress = download.onlyArchiving
+                    ? Download.boundedProgress(extraction)
+                    : 0.7 * Download.boundedProgress(transfer) + 0.3 * Download.boundedProgress(extraction)
+            }
 	}
 }

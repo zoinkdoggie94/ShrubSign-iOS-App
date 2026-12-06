@@ -23,33 +23,38 @@ final class SourcesViewModel: ObservableObject {
         let errorMessage: String?
     }
 
-    private let _dataService = NBFetchService()
     @MainActor private var activeFetchCount = 0
+    @MainActor private var inFlight = Set<URL>()
 
     @Published var isFinished = true
     @Published var sources: [AltSource: ASRepository] = [:]
     @Published private(set) var sourceErrors: [String: String] = [:]
 
+    @MainActor
     func fetchSources(_ fetchedSources: FetchedResults<AltSource>, refresh: Bool = false, batchSize: Int = 3) async {
         await fetchSources(Array(fetchedSources), refresh: refresh, batchSize: batchSize)
     }
 
+    @MainActor
     func fetchSources(_ requestedSources: [AltSource], refresh: Bool = false, batchSize: Int = 3) async {
         let requested = requestedSources.filter { $0.sourceURL != nil }
         guard !requested.isEmpty else { return }
 
-        let sourcesToFetch = refresh ? requested : requested.filter { self.sources[$0] == nil }
+        var reserved = Set<URL>()
+        let sourcesToFetch = requested.filter { source in
+            guard let url = source.sourceURL, !inFlight.contains(url),
+                  refresh || sources[source] == nil else { return false }
+            return reserved.insert(url).inserted
+        }
         guard !sourcesToFetch.isEmpty else { return }
 
-        await MainActor.run {
-            self.activeFetchCount += 1
-            self.isFinished = false
-        }
+        inFlight.formUnion(reserved)
+        activeFetchCount += 1
+        isFinished = false
         defer {
-            Task { @MainActor in
-                self.activeFetchCount = max(0, self.activeFetchCount - 1)
-                self.isFinished = self.activeFetchCount == 0
-            }
+            inFlight.subtract(reserved)
+            activeFetchCount = max(0, activeFetchCount - 1)
+            isFinished = activeFetchCount == 0
         }
 
         // Fetch a small batch at a time. More concurrency made large source lists
@@ -79,7 +84,7 @@ final class SourcesViewModel: ObservableObject {
                 }
 
                 for await result in group {
-                    guard batch.indices.contains(result.offset) else { continue }
+                    guard !Task.isCancelled, batch.indices.contains(result.offset) else { continue }
                     let source = batch[result.offset]
                     let key = source.sourceURL?.absoluteString ?? source.identifier ?? UUID().uuidString
                     await MainActor.run {

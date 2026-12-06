@@ -22,21 +22,26 @@ class Download: Identifiable, @unchecked Sendable, ObservableObject {
 	
 	var overallProgress: Double {
 		onlyArchiving
-		? unpackageProgress
-		: (0.3 * unpackageProgress) + (0.7 * progress)
+		? Self.boundedProgress(unpackageProgress)
+		: (0.3 * Self.boundedProgress(unpackageProgress)) + (0.7 * Self.boundedProgress(progress))
 	}
+
+	static func boundedProgress(_ value: Double) -> Double {
+        value.isFinite ? min(max(value, 0), 1) : 0
+    }
 
 	var formattedFileSize: String {
 		return totalBytes.formattedByteCount
 	}
 	
 	var progressText: String {
-		if unpackageProgress > 0 {
-			return "\(Int(unpackageProgress * 100))%"
-		}
+		if unpackageProgress > 0 || onlyArchiving {
+            return "Extracting · \(Int(Self.boundedProgress(unpackageProgress) * 100))%"
+        }
+        if totalBytes <= 0 { return "\(bytesDownloaded.formattedByteCount) downloaded" }
 		let downloadedStr = bytesDownloaded.formattedByteCount
 		let totalStr = totalBytes.formattedByteCount
-		return "\(downloadedStr) / \(totalStr) (\(Int(progress * 100))%)"
+		return "Downloading · \(downloadedStr) / \(totalStr) (\(Int(Self.boundedProgress(progress) * 100))%)"
 	}
     var task: URLSessionDownloadTask?
     var resumeData: Data?
@@ -110,6 +115,7 @@ class DownloadManager: NSObject, ObservableObject {
 		from url: URL,
 		id: String = UUID().uuidString
 	) -> Download {
+        if let existing = getDownload(by: id) { return existing }
         if let existingDownload = downloads.first(where: { $0.url == url }) {
             if let task = existingDownload.task {
                 switch task.state {
@@ -132,9 +138,8 @@ class DownloadManager: NSObject, ObservableObject {
         
         let task = _session.downloadTask(with: url)
         download.task = task
-        task.resume()
-        
         downloads.append(download)
+        task.resume()
 		if #available(iOS 26.0, *) {
 			BackgroundTaskManager.shared.startTask(for: id, filename: url.lastPathComponent)
 		} else {
@@ -287,7 +292,9 @@ extension DownloadManager: URLSessionDownloadDelegate {
             let downloadedFile = destination
             handlePachageFile(url: downloadedFile, dl: download) { error in
                 if !keepDownload { try? FileManager.default.removeItem(at: downloadedFile) }
-                if let error { self.fail(download, message: "IPA import failed: \(error.localizedDescription)") }
+                if let error {
+                    self.failures.append(ShrubDownloadFailure(url: download.url, message: "IPA import failed: \(error.localizedDescription)"))
+                }
             }
         } catch {
             fail(download, message: "Could not save IPA: \(error.localizedDescription)")
@@ -298,8 +305,9 @@ extension DownloadManager: URLSessionDownloadDelegate {
         guard let download = getDownloadTask(by: downloadTask) else { return }
         
         DispatchQueue.main.async {
+            guard self.getDownload(by: download.id) === download else { return }
             download.progress = totalBytesExpectedToWrite > 0
-			? Double(totalBytesWritten) / Double(totalBytesExpectedToWrite)
+			? Download.boundedProgress(Double(totalBytesWritten) / Double(totalBytesExpectedToWrite))
 			: 0
             download.bytesDownloaded = totalBytesWritten
             download.totalBytes = totalBytesExpectedToWrite
@@ -318,7 +326,7 @@ extension DownloadManager: URLSessionDownloadDelegate {
 			return
 		}
 		
-        if (error as NSError).code == NSURLErrorCancelled { return }
+        if (error as NSError).domain == NSURLErrorDomain && (error as NSError).code == NSURLErrorCancelled { return }
         fail(download, message: error.localizedDescription)
     }
     
