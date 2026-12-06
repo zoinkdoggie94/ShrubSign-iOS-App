@@ -79,8 +79,7 @@ final class ShrubCatalogModel: ObservableObject {
     // require re-downloading every source or create a large first-open memory spike.
     @MainActor
     func restoreCachedCatalog() async {
-        guard !restoredRepositoryCache, !isLoading, !isRestoringCache else { return }
-        restoredRepositoryCache = true
+        guard !restoredRepositoryCache, !isLoading, !isRestoringCache, !isPreparingLoad else { return }
         await loadCacheDirectoryOnce()
         guard !directory.isEmpty else { return }
 
@@ -90,12 +89,14 @@ final class ShrubCatalogModel: ObservableObject {
             publishRevisionSoon()
         }
 
-        var restoredAny = false
+        var restoredAny = !repositories.isEmpty
         for (index, url) in directory.enumerated() {
             if Task.isCancelled { break }
+            if repositories[url.absoluteString] != nil { continue }
             let result = await Task.detached(priority: .utility) {
                 Self.cachedRepository(at: url)
             }.value
+            if Task.isCancelled { break }
             if let repo = result.repository {
                 restoredAny = true
                 accept(repo, from: url, entries: result.entries)
@@ -107,6 +108,7 @@ final class ShrubCatalogModel: ObservableObject {
             }
         }
         if restoredAny { hasRequestedLoad = true }
+        restoredRepositoryCache = !Task.isCancelled
     }
 
     // Called exclusively by a user action. Merely opening the ShrubLibrary tab
