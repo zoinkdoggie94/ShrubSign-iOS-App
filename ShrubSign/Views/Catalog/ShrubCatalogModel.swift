@@ -173,6 +173,12 @@ final class ShrubCatalogModel: ObservableObject {
             }
             let parsed = Self.parseDirectory(text)
             guard !parsed.isEmpty else { throw CatalogError.invalidDirectory }
+            let activeKeys = Set(parsed.map { $0.absoluteString })
+            for key in Array(chunks.keys) where !activeKeys.contains(key) {
+                appCount -= chunks.removeValue(forKey: key)?.count ?? 0
+                repositories.removeValue(forKey: key)
+            }
+            appCount = max(0, appCount)
             directory = parsed
             Self.saveDirectory(text)
             urls = parsed
@@ -221,7 +227,7 @@ final class ShrubCatalogModel: ObservableObject {
             }
         }
 
-        if errors.isEmpty && directoryError == nil && !Task.isCancelled {
+        if errors.isEmpty && cachedFallbacks.isEmpty && directoryError == nil && !Task.isCancelled {
             let date = Date()
             lastUpdated = date
             UserDefaults.standard.set(date.timeIntervalSince1970, forKey: "ShrubSign.catalog.lastRefresh")
