@@ -255,6 +255,7 @@ struct InstallPreviewView: View {
             if case .waitingForApproval = stage { stage = .transferring }
             if !isServerInstall { stage = .transferring }
         case .installing:
+            if case .installing = stage { return }
             stage = .installing
             if isServerInstall { startWatchdog(seconds: 300, waitingForApproval: false) }
         case .completed(let result):
@@ -397,6 +398,8 @@ struct InstallPreviewView: View {
     private func retry(inSafari: Bool = false) {
         preparation?.cancel()
         preparation = nil
+        watchdog?.cancel()
+        watchdog = nil
         handedOff = false
         installer.invalidateAttempt()
         profileMessage = nil
@@ -404,6 +407,7 @@ struct InstallPreviewView: View {
         payloadRequested = false
         viewModel.installProgress = 0
         viewModel.uploadProgress = 0
+        viewModel.packageProgress = 0
         viewModel.status = .none
         start(inSafari: inSafari)
     }
