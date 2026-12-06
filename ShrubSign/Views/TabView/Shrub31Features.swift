@@ -24,6 +24,10 @@ final class ShrubSigningCenter: ObservableObject {
            let saved = try? JSONDecoder().decode([ShrubSigningRecord].self, from: bytes) {
             records = saved.map { item in
                 var copy = item
+                if copy.kind == "Installation" && copy.status == "Completed" {
+                    copy.status = "Unconfirmed"
+                    copy.message = "Legacy installation result; confirmation source was not recorded separately."
+                }
                 if copy.status == "Signing" || copy.status == "Installing" {
                     copy.status = "Interrupted"
                     copy.message = "ShrubSign closed before this operation reported a result."
@@ -42,8 +46,17 @@ final class ShrubSigningCenter: ObservableObject {
     }
     func finish(id: UUID, error: Error?, unconfirmed: Bool = false, verifiedByUser: Bool = false) {
         guard let index = records.firstIndex(where: { $0.id == id }) else { return }
-        records[index].status = unconfirmed ? "Unconfirmed" : (error == nil ? "Completed" : "Failed")
-        records[index].message = verifiedByUser ? "Verified by you on the Home Screen." : nil
+        let isInstallation = records[index].kind == "Installation"
+        if unconfirmed {
+            records[index].status = "Unconfirmed"
+        } else if error != nil {
+            records[index].status = "Failed"
+        } else if isInstallation {
+            records[index].status = verifiedByUser ? "User confirmed" : "Installer reported"
+        } else {
+            records[index].status = "Completed"
+        }
+        records[index].message = verifiedByUser ? "Verified by you on the Home Screen." : (isInstallation && error == nil && !unconfirmed ? "The installer reported success; app launch has not been independently verified." : nil)
         records[index].finished = Date()
         // Avoid persisting URL query strings or sensitive paths from third-party errors.
         if let error {
@@ -77,10 +90,10 @@ struct ShrubSigningCenterView: View {
                 }
                 ForEach(center.records) { record in
                     HStack(alignment: .top, spacing: 12) {
-                        Image(systemName: record.status == "Completed" ? "checkmark.circle.fill" :
-                            record.status == "Signing" ? "hourglass.circle" : "exclamationmark.circle.fill")
-                            .foregroundStyle(record.status == "Completed" ? Color.green :
-                                record.status == "Signing" ? Color.orange : Color.red)
+                        Image(systemName: ["Completed", "User confirmed"].contains(record.status) ? "checkmark.circle.fill" :
+                            ["Signing", "Installing"].contains(record.status) ? "hourglass.circle" : "exclamationmark.circle.fill")
+                            .foregroundStyle(["Completed", "User confirmed"].contains(record.status) ? Color.green :
+                                record.status == "Failed" ? Color.red : Color.orange)
                         VStack(alignment: .leading, spacing: 4) {
                             Text(record.appName).font(.subheadline.weight(.semibold)).lineLimit(2)
                             Text("\(record.kind ?? "Signing") · \(record.status)")
