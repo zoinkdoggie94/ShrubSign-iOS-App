@@ -83,8 +83,6 @@ struct InstallPreviewView: View {
             if case .issue = stage, profileMessage != nil {
                 ShrubInstallReadiness.shared.refresh()
                 if PersonalSSL.isTrusted() { profileMessage = "Local profile trusted. Tap Try again to continue." }
-            } else if handedOff, recordID != nil {
-                BackgroundAudioManager.shared.start(force: true, installation: installer.id)
             }
         }
         .onAppear {
@@ -138,7 +136,7 @@ struct InstallPreviewView: View {
                         .buttonStyle(.bordered)
                 }
             }
-            if isServerInstall && payloadRequested && (isInstallUnconfirmed || isAwaitingSystemResult) {
+            if isServerInstall && handedOff && (isInstallUnconfirmed || isAwaitingSystemResult) {
                 Button("I verified the app opens") { confirmManualCompletion = true }
                     .buttonStyle(.bordered)
             }
@@ -269,10 +267,10 @@ struct InstallPreviewView: View {
             showsInstallBrowser = false
             if isServerInstall, !payloadRequested {
                 payloadRequested = true
+                startWatchdog(seconds: 600, waitingForApproval: false)
             }
             if case .waitingForApproval = stage { stage = .transferring }
             if !isServerInstall { stage = .transferring }
-            if isServerInstall { startWatchdog(seconds: 600, waitingForApproval: false) }
         case .installing:
             stage = .installing
             if isServerInstall { startWatchdog(seconds: 300, waitingForApproval: false) }
@@ -452,7 +450,7 @@ struct InstallPreviewView: View {
     }
 
     private func markInstalledManually() {
-        guard payloadRequested, isAwaitingSystemResult || isInstallUnconfirmed else { return }
+        guard handedOff, isAwaitingSystemResult || isInstallUnconfirmed else { return }
         finish(nil, verifiedByUser: true)
     }
 
