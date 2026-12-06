@@ -31,12 +31,15 @@ class Download: Identifiable, @unchecked Sendable, ObservableObject {
 	}
 	
 	var progressText: String {
-		if unpackageProgress > 0 {
-			return "\(Int(unpackageProgress * 100))%"
-		}
+		if unpackageProgress > 0 || onlyArchiving {
+            return "Extracting · \(Int(min(max(unpackageProgress, 0), 1) * 100))%"
+        }
+        if totalBytes <= 0 {
+            return "\(bytesDownloaded.formattedByteCount) downloaded"
+        }
 		let downloadedStr = bytesDownloaded.formattedByteCount
 		let totalStr = totalBytes.formattedByteCount
-		return "\(downloadedStr) / \(totalStr) (\(Int(progress * 100))%)"
+		return "Downloading · \(downloadedStr) / \(totalStr) (\(Int(min(max(progress, 0), 1) * 100))%)"
 	}
     var task: URLSessionDownloadTask?
     var resumeData: Data?
@@ -132,9 +135,8 @@ class DownloadManager: NSObject, ObservableObject {
         
         let task = _session.downloadTask(with: url)
         download.task = task
-        task.resume()
-        
         downloads.append(download)
+        task.resume()
 		if #available(iOS 26.0, *) {
 			BackgroundTaskManager.shared.startTask(for: id, filename: url.lastPathComponent)
 		} else {
@@ -284,7 +286,10 @@ extension DownloadManager: URLSessionDownloadDelegate {
             }
             try FileManager.default.moveItem(at: location, to: destination)
             handlePachageFile(url: destination, dl: download) { error in
-                if let error { self.fail(download, message: "IPA import failed: \(error.localizedDescription)") }
+                if let error {
+                    // Package completion already removed the download and ended its background task.
+                    self.failures.append(ShrubDownloadFailure(url: download.url, message: "IPA import failed: \(error.localizedDescription)"))
+                }
             }
         } catch {
             fail(download, message: "Could not save IPA: \(error.localizedDescription)")
@@ -315,7 +320,7 @@ extension DownloadManager: URLSessionDownloadDelegate {
 			return
 		}
 		
-        if (error as NSError).code == NSURLErrorCancelled { return }
+        if (error as NSError).domain == NSURLErrorDomain && (error as NSError).code == NSURLErrorCancelled { return }
         fail(download, message: error.localizedDescription)
     }
     
