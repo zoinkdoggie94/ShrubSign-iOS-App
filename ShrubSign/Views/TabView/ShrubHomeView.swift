@@ -11,6 +11,7 @@ struct ShrubHomeView: View {
     @State private var isAddingSource = false
     @State private var isURLDownloadPresented = false
     @State private var importError: String?
+    @State private var showingMoreTools = false
     @StateObject private var readiness = ShrubInstallReadiness.shared
 
     @FetchRequest(entity: Imported.entity(), sortDescriptors: [])
@@ -32,9 +33,9 @@ struct ShrubHomeView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 22) {
                     dashboardHeader
-                    dashboardCounts
                     installReadyCard
                     quickActions
+                    dashboardCounts
                     repositoryPreview
                     expirationNotice
                 }
@@ -145,6 +146,8 @@ struct ShrubHomeView: View {
             } label: {
                 actionRow("ShrubLibrary Catalog", description: "On-demand search across ShrubLibrary and your custom repositories", icon: "books.vertical.fill")
             }
+            DisclosureGroup("More tools", isExpanded: $showingMoreTools) {
+                VStack(alignment: .leading, spacing: 10) {
             NavigationLink {
                 SourceAppsView(object: Array(repositories), viewModel: sourcesModel)
             } label: {
@@ -175,6 +178,9 @@ struct ShrubHomeView: View {
                 SourcesView()
             } label: {
                 actionRow("Manage repositories", description: "Refresh, add, browse, or remove your sources", icon: "square.stack.3d.up.fill")
+            }
+                }
+                .padding(.top, 8)
             }
         }
         .buttonStyle(.plain)
