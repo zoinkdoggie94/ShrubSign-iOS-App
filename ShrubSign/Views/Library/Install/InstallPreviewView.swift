@@ -57,6 +57,10 @@ struct InstallPreviewView: View {
     @State private var sawInstallPlaceholder = false
     @State private var sawSystemProgressComplete = false
     @State private var systemVerified = false
+    @State private var autoOpenAfterInstall = false
+    @State private var deliveryObservedAt: TimeInterval?
+    @State private var nextLaunchAttempt: TimeInterval = 0
+    @State private var launchAttempts = 0
     @State private var shareURL: URL?
 
     let app: AppInfoPresentable
@@ -151,7 +155,10 @@ struct InstallPreviewView: View {
     private var primaryAction: some View {
         switch stage {
         case .waitingForApproval:
-            primaryButton(requestedSystemPrompt ? "Show iOS prompt" : "Install", action: openSystemPrompt)
+            primaryButton(requestedSystemPrompt ? "Show iOS prompt" : (isServerInstall && onFinished == nil ? "Install & Open" : "Install")) {
+                autoOpenAfterInstall = isServerInstall && onFinished == nil
+                openSystemPrompt()
+            }
                 .disabled(openingSystemPrompt || openingSafari || showsInstallBrowser)
         case .completed:
             if onFinished == nil { primaryButton("Done") { dismiss() } }
@@ -214,7 +221,7 @@ struct InstallPreviewView: View {
         case .waitingForApproval: return "arrow.down.app"
         case .transferring: return installProgressStale ? "clock" : "arrow.down"
         case .installing: return didOpenApp ? "arrow.up.right" : "clock"
-        case .completed: return "checkmark"
+        case .completed: return didOpenApp && !systemVerified ? "arrow.up.right" : "checkmark"
         case .issue(_, let unconfirmed): return unconfirmed ? "clock" : "exclamationmark"
         }
     }
@@ -230,7 +237,7 @@ struct InstallPreviewView: View {
         case .installing:
             if didOpenApp { return "App opened" }
             return "Installing…"
-        case .completed: return isSharing ? "Exported" : (systemVerified ? "Installed" : "Installer reported completion")
+        case .completed: return isSharing ? "Exported" : (systemVerified ? "Installed" : (didOpenApp ? "App opened" : "Installer reported completion"))
         case .issue(_, let unconfirmed):
             if unconfirmed { return "Installation result pending" }
             return "Installation failed"
@@ -244,6 +251,7 @@ struct InstallPreviewView: View {
         if showsInstallFallback { return "Waiting for the installation result." }
         switch stage {
         case .waitingForApproval: return "Confirm the system prompt to continue."
+        case .completed where didOpenApp && !systemVerified: return "iOS accepted the app launch. The installed build could not be read."
         case .transferring: return nil
         case .installing where hasDeliveredPayload:
             if didOpenApp { return "iOS opened the app. Its build is unavailable." }
@@ -271,7 +279,8 @@ struct InstallPreviewView: View {
         case .installing:
             guard viewModel.installProgress > 0, !verificationDelayed else { return nil }
             return min(viewModel.installProgress, 0.99)
-        case .completed where !isSharing: return 1
+        case .completed where !isSharing && !didOpenApp: return 1
+        case .completed where systemVerified: return 1
         default: return nil
         }
     }
@@ -293,7 +302,7 @@ struct InstallPreviewView: View {
     private var tint: Color {
         if showsInstallFallback { return .secondary }
         switch stage {
-        case .completed: return .green.opacity(0.72)
+        case .completed: return systemVerified || isSharing ? .green.opacity(0.72) : .secondary
         case .issue(_, false): return .red.opacity(0.8)
         default: return .secondary
         }
@@ -352,6 +361,8 @@ struct InstallPreviewView: View {
             "Initially installed \(wasInstalled.map { $0 ? "yes" : "no" } ?? "unknown")",
             "Placeholder observed \(sawInstallPlaceholder ? "yes" : "no")",
             "System progress completed \(sawSystemProgressComplete ? "yes" : "no")",
+            "Automatic launch attempts \(launchAttempts)",
+            "Launch accepted \(didOpenApp ? "yes" : "no")",
             verificationReason
         ]
         if case .issue(let error as ShrubInstallError, _) = stage {
@@ -377,12 +388,39 @@ struct InstallPreviewView: View {
             return
         }
         if UIApplication.openInstalledApp(bundleID) {
-            didOpenApp = true
-            lastManualCheck = nil
+            recordSuccessfulLaunch()
         } else {
             lastManualCheck = Date()
             updateVerificationReason("iOS did not open this app. Try again after installation finishes.")
         }
+    }
+
+    // A successful launch proves availability, not that a specific update was installed.
+    private func recordSuccessfulLaunch() {
+        didOpenApp = true
+        lastManualCheck = nil
+        if recordID != nil && hasDeliveredPayload {
+            updateVerificationReason("iOS accepted the app launch after transfer. Installed build unavailable.")
+            finish(nil)
+        }
+    }
+
+    private func attemptAutomaticLaunch(at now: TimeInterval) -> Bool {
+        guard autoOpenAfterInstall, onFinished == nil, isServerInstall,
+              scenePhase == .active, recordID != nil, hasDeliveredPayload,
+              let deliveredAt = deliveryObservedAt,
+              now - deliveredAt >= 2, now >= nextLaunchAttempt,
+              launchAttempts < 6, let bundleID = installer.packageIdentity?.identifier else { return false }
+        // Avoid opening a known older version or interrupting an observed placeholder.
+        if UIApplication.hasInstallPlaceholder(bundleID) == true { return false }
+        if let expected = installer.packageIdentity?.build,
+           let observed = UIApplication.installedApplication(bundleID)?.buildVersion,
+           !InstalledApplication.matchesBuild(observed, expected: expected) { return false }
+        launchAttempts += 1
+        nextLaunchAttempt = now + 3
+        guard UIApplication.openInstalledApp(bundleID) else { return false }
+        recordSuccessfulLaunch()
+        return true
     }
 
     private func handle(_ status: InstallerStatusViewModel.InstallerStatus) {
@@ -606,6 +644,10 @@ struct InstallPreviewView: View {
         sawInstallPlaceholder = false
         sawSystemProgressComplete = false
         systemVerified = false
+        autoOpenAfterInstall = false
+        deliveryObservedAt = nil
+        nextLaunchAttempt = 0
+        launchAttempts = 0
         wasInstalled = nil
         previousRegistration = nil
         installProgressStale = false
@@ -661,6 +703,7 @@ struct InstallPreviewView: View {
             while !Task.isCancelled, recordID == attemptID {
                 let now = ProcessInfo.processInfo.systemUptime
                 updatePayloadDelivery()
+                if hasDeliveredPayload && deliveryObservedAt == nil { deliveryObservedAt = now }
                 if now >= nextSystemCheck {
                     if scenePhase == .active,
                        let raw = UIApplication.installProgress(for: bundleID, makeSynchronous: false),
@@ -673,6 +716,7 @@ struct InstallPreviewView: View {
                         }
                     }
                     if checkInstalled() { return }
+                    if attemptAutomaticLaunch(at: now) { return }
                     if !registrationOnly { updateVerificationStatus() }
                     nextSystemCheck = now + (registrationOnly || verificationDelayed || scenePhase != .active ? 4 : 1)
                 }
@@ -795,7 +839,7 @@ struct InstallPreviewView: View {
         if !isSharing, recordID == nil { return }
         if let recordID {
             ShrubSigningCenter.shared.finish(id: recordID, error: error, unconfirmed: unconfirmed,
-                                              detail: isServerInstall ? verificationReason : nil, systemVerified: systemVerified)
+                                              detail: isServerInstall ? verificationReason : nil, systemVerified: systemVerified, appOpened: didOpenApp)
         }
         if !unconfirmed { recordID = nil }
         stopMonitoring()
