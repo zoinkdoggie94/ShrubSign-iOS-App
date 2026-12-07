@@ -85,6 +85,27 @@ struct InstallerCompletionSmoke {
                             observedAbsentDuringAttempt: false, installed: nil, placeholder: nil))
         precondition(!InstalledApplication.confirmsInstalledState(deliveryComplete: false, previouslyInstalled: false,
                             observedAbsentDuringAttempt: false, installed: true, placeholder: false))
+        func placeholderResult(delivery: Bool = true, saw: Bool = true, placeholder: Bool? = false,
+                               installed: Bool? = true, registration: InstalledApplication? = previous,
+                               expected: String? = "3", prior: Bool? = true, absent: Bool = false,
+                               complete: Bool = false) -> Bool {
+            InstalledApplication.confirmsPlaceholderTransition(
+                deliveryComplete: delivery, sawPlaceholder: saw, placeholder: placeholder,
+                installed: installed, registration: registration, expectedBuild: expected,
+                previouslyInstalled: prior, observedAbsentDuringAttempt: absent,
+                systemProgressCompleted: complete)
+        }
+        precondition(placeholderResult(prior: false))
+        precondition(placeholderResult(complete: true))
+        precondition(placeholderResult(prior: nil, absent: true))
+        precondition(!placeholderResult())
+        precondition(!placeholderResult(absent: true))
+        precondition(!placeholderResult(delivery: false, complete: true))
+        precondition(!placeholderResult(saw: false, complete: true))
+        precondition(!placeholderResult(placeholder: true, complete: true))
+        precondition(!placeholderResult(expected: "4", complete: true))
+        precondition(!placeholderResult(placeholder: nil, registration: nil, complete: true))
+        precondition(placeholderResult(registration: nil, prior: false))
         print("Install completion regression checks passed.")
     }
 }

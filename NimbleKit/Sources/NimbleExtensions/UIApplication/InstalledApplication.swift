@@ -47,6 +47,24 @@ public struct InstalledApplication: Sendable {
             && (previouslyInstalled == false || observedAbsentDuringAttempt)
     }
 
+    /// A placeholder transition is useful only with a positive installed state
+    /// and attempt-specific evidence. Transfer completion alone cannot pass.
+    public static func confirmsPlaceholderTransition(
+        deliveryComplete: Bool, sawPlaceholder: Bool, placeholder: Bool?,
+        installed: Bool?, registration: Self?, expectedBuild: String?,
+        previouslyInstalled: Bool?, observedAbsentDuringAttempt: Bool,
+        systemProgressCompleted: Bool
+    ) -> Bool {
+        guard deliveryComplete, sawPlaceholder, placeholder != true else { return false }
+        guard registration != nil || (installed == true && placeholder == false) else { return false }
+        if let expectedBuild, let observed = registration?.buildVersion,
+           !matchesBuild(observed, expected: expectedBuild) { return false }
+        // A failed reinstall can restore the old app. Require terminal system
+        // progress if the previous installation was present or uncertain.
+        return previouslyInstalled == false || systemProgressCompleted
+            || (previouslyInstalled == nil && observedAbsentDuringAttempt && registration != nil)
+    }
+
     public static func matchesBuild(_ observed: String, expected: String) -> Bool {
         let actual = observed.trimmingCharacters(in: .whitespacesAndNewlines)
         let target = expected.trimmingCharacters(in: .whitespacesAndNewlines)

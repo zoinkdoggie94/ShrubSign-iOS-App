@@ -44,12 +44,12 @@ final class ShrubSigningCenter: ObservableObject {
         if records.count > 100 { records = Array(records.prefix(100)) }
         persist()
     }
-    func finish(id: UUID, error: Error?, unconfirmed: Bool = false, verifiedByUser: Bool = false, detail: String? = nil) {
+    func finish(id: UUID, error: Error?, unconfirmed: Bool = false, verifiedByUser: Bool = false, detail: String? = nil, systemVerified: Bool = false) {
         guard let index = records.firstIndex(where: { $0.id == id }) else { return }
         let isInstallation = records[index].kind == "Installation"
         if unconfirmed { records[index].status = "Unconfirmed" }
         else if error != nil { records[index].status = "Failed" }
-        else if isInstallation { records[index].status = verifiedByUser ? "User confirmed" : "Installer reported" }
+        else if isInstallation { records[index].status = systemVerified ? "Installed" : (verifiedByUser ? "User confirmed" : "Installer reported") }
         else { records[index].status = "Completed" }
         records[index].message = verifiedByUser ? "Verified by you on the Home Screen." : detail
         records[index].finished = Date()
@@ -85,9 +85,9 @@ struct ShrubSigningCenterView: View {
                 }
                 ForEach(center.records) { record in
                     HStack(alignment: .top, spacing: 12) {
-                        Image(systemName: ["Completed", "User confirmed"].contains(record.status) ? "checkmark.circle.fill" :
+                        Image(systemName: ["Completed", "User confirmed", "Installed"].contains(record.status) ? "checkmark.circle.fill" :
                             ["Signing", "Installing"].contains(record.status) ? "hourglass.circle" : "info.circle")
-                            .foregroundStyle(["Completed", "User confirmed"].contains(record.status) ? Color.green :
+                            .foregroundStyle(["Completed", "User confirmed", "Installed"].contains(record.status) ? Color.green :
                                 record.status == "Failed" ? Color.red : Color.orange)
                         VStack(alignment: .leading, spacing: 4) {
                             Text(record.appName).font(.subheadline.weight(.semibold)).lineLimit(2)

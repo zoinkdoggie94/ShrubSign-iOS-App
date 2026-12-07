@@ -54,6 +54,9 @@ struct InstallPreviewView: View {
     @State private var openingSystemPrompt = false
     @State private var requestedSystemPrompt = false
     @State private var sawRegistrationDisappear = false
+    @State private var sawInstallPlaceholder = false
+    @State private var sawSystemProgressComplete = false
+    @State private var systemVerified = false
     @State private var shareURL: URL?
 
     let app: AppInfoPresentable
@@ -227,7 +230,7 @@ struct InstallPreviewView: View {
         case .installing:
             if didOpenApp { return "App opened" }
             return "Installing…"
-        case .completed: return isSharing ? "Exported" : "Installer reported completion"
+        case .completed: return isSharing ? "Exported" : (systemVerified ? "Installed" : "Installer reported completion")
         case .issue(_, let unconfirmed):
             if unconfirmed { return "Installation result pending" }
             return "Installation failed"
@@ -346,6 +349,9 @@ struct InstallPreviewView: View {
             "IPA delivered \(deliveredBytes) / \(packageBytes) bytes",
             "Install observer \(installObservation == nil ? "unavailable" : "attached")",
             "Install event received \(sawInstallEvent ? "yes" : "no")",
+            "Initially installed \(wasInstalled.map { $0 ? "yes" : "no" } ?? "unknown")",
+            "Placeholder observed \(sawInstallPlaceholder ? "yes" : "no")",
+            "System progress completed \(sawSystemProgressComplete ? "yes" : "no")",
             verificationReason
         ]
         if case .issue(let error as ShrubInstallError, _) = stage {
@@ -406,7 +412,11 @@ struct InstallPreviewView: View {
             }
         case .completed(let result):
             switch result {
-            case .success: finish(nil)
+            case .success:
+                if isServerInstall {
+                    updatePayloadDelivery()
+                    if !checkInstalled(), progressTask == nil { pollProgress() }
+                } else { finish(nil) }
             case .failure(let error): finish(error)
             }
         case .broken(let error):
@@ -593,6 +603,11 @@ struct InstallPreviewView: View {
         payloadRequested = false
         requestedSystemPrompt = false
         sawRegistrationDisappear = false
+        sawInstallPlaceholder = false
+        sawSystemProgressComplete = false
+        systemVerified = false
+        wasInstalled = nil
+        previousRegistration = nil
         installProgressStale = false
         verificationDelayed = false
         deliveredBytes = 0
@@ -639,26 +654,28 @@ struct InstallPreviewView: View {
     }
 
     private func pollProgress(registrationOnly: Bool = false) {
-        guard let bundleID = installer.packageIdentity?.identifier else { return }
+        guard let bundleID = installer.packageIdentity?.identifier, let attemptID = recordID else { return }
+        progressTask?.cancel()
         progressTask = Task { @MainActor in
-            let deadline = ProcessInfo.processInfo.systemUptime + 90
             var nextSystemCheck: TimeInterval = 0
-            while !Task.isCancelled {
+            while !Task.isCancelled, recordID == attemptID {
                 let now = ProcessInfo.processInfo.systemUptime
                 updatePayloadDelivery()
                 if now >= nextSystemCheck {
-                    if checkInstalled() { return }
-                    if !registrationOnly, scenePhase == .active,
+                    if scenePhase == .active,
                        let raw = UIApplication.installProgress(for: bundleID, makeSynchronous: false),
-                       raw.isFinite, raw > viewModel.installProgress,
-                       raw - viewModel.installProgress >= 0.01 || raw >= 1 {
-                        viewModel.installProgress = min(raw, 1)
-                        lastProgressAt = now
+                       raw.isFinite {
+                        if hasDeliveredPayload && raw >= 1 { sawSystemProgressComplete = true }
+                        if !registrationOnly, raw > viewModel.installProgress,
+                           raw - viewModel.installProgress >= 0.01 || raw >= 1 {
+                            viewModel.installProgress = min(raw, 1)
+                            lastProgressAt = now
+                        }
                     }
+                    if checkInstalled() { return }
                     if !registrationOnly { updateVerificationStatus() }
                     nextSystemCheck = now + (registrationOnly || verificationDelayed || scenePhase != .active ? 4 : 1)
                 }
-                if registrationOnly && now >= deadline { return }
                 let interval: UInt64 = !hasDeliveredPayload && !verificationDelayed && scenePhase == .active
                     ? 200_000_000 : 1_000_000_000
                 do { try await Task.sleep(nanoseconds: interval) }
@@ -695,31 +712,49 @@ struct InstallPreviewView: View {
         }
         payloadRequested = true
 
+        updatePayloadDelivery()
         let installed = UIApplication.appIsInstalled(identity.identifier)
         let current = UIApplication.installedApplication(identity.identifier, knownInstalled: installed)
-        if wasInstalled == true && installed == false && current == nil {
-            sawRegistrationDisappear = true
+        let placeholder = UIApplication.hasInstallPlaceholder(identity.identifier)
+        if placeholder == true { sawInstallPlaceholder = true }
+        if installed == false && current == nil { sawRegistrationDisappear = true }
+
+        // A completed transfer is not a completed installation. Corroborate a
+        // placeholder transition with new installation evidence or finished OS progress.
+        if InstalledApplication.confirmsPlaceholderTransition(
+            deliveryComplete: hasDeliveredPayload, sawPlaceholder: sawInstallPlaceholder,
+            placeholder: placeholder, installed: installed, registration: current,
+            expectedBuild: identity.build, previouslyInstalled: wasInstalled,
+            observedAbsentDuringAttempt: sawRegistrationDisappear,
+            systemProgressCompleted: sawSystemProgressComplete
+        ) {
+            updateVerificationReason("Confirmed by installation placeholder transition and iOS installed state.", build: current?.buildVersion)
+            systemVerified = true
+            finish(nil)
+            return true
         }
         if let eventRegistration,
            eventRegistration.confirmsInstall(expectedBuild: identity.build, previous: previousRegistration,
                                              wasAbsent: false, receivedInstallEvent: true) {
             updateVerificationReason("Confirmed by the iOS installation event.", build: eventRegistration.buildVersion)
+            systemVerified = true
             finish(nil)
             return true
         }
 
         guard let current else {
-            let placeholder = hasDeliveredPayload ? UIApplication.hasInstallPlaceholder(identity.identifier) : nil
             if InstalledApplication.confirmsInstalledState(
                 deliveryComplete: hasDeliveredPayload, previouslyInstalled: wasInstalled,
                 observedAbsentDuringAttempt: sawRegistrationDisappear, installed: installed, placeholder: placeholder
             ) {
                 updateVerificationReason("iOS reports the app is installed.")
+                systemVerified = true
                 finish(nil)
                 return true
             }
-            if hasDeliveredPayload && sawInstallEvent && eventRegistration == nil && installed != false && placeholder != true {
+            if hasDeliveredPayload && sawInstallEvent && eventRegistration == nil && installed == true && placeholder != true {
                 updateVerificationReason("Confirmed by the iOS installation event.")
+                systemVerified = true
                 finish(nil)
                 return true
             }
@@ -735,7 +770,7 @@ struct InstallPreviewView: View {
 
         // An event without usable registration is retained. A later snapshot
         // must show the expected build or a fresh registration before it can finish.
-        let eventMatches = sawInstallEvent && eventRegistration == nil && identity.build != nil && current.buildVersion != nil
+        let eventMatches = sawInstallEvent && eventRegistration == nil && placeholder != true
         guard current.confirmsInstall(expectedBuild: identity.build, previous: previousRegistration,
                                       wasAbsent: wasInstalled == false,
                                       registrationReappeared: sawRegistrationDisappear,
@@ -746,6 +781,7 @@ struct InstallPreviewView: View {
 
         updateVerificationReason(eventMatches ? "Confirmed by the install event and app registration."
                                               : "Confirmed by a new iOS app registration.", build: current.buildVersion)
+        systemVerified = true
         finish(nil)
         return true
     }
@@ -759,7 +795,7 @@ struct InstallPreviewView: View {
         if !isSharing, recordID == nil { return }
         if let recordID {
             ShrubSigningCenter.shared.finish(id: recordID, error: error, unconfirmed: unconfirmed,
-                                              detail: isServerInstall ? verificationReason : nil)
+                                              detail: isServerInstall ? verificationReason : nil, systemVerified: systemVerified)
         }
         if !unconfirmed { recordID = nil }
         stopMonitoring()
