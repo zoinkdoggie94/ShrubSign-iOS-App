@@ -3,9 +3,29 @@ import Foundation
 @main
 struct InstallerCompletionSmoke {
     static func main() {
-        precondition(InstalledApplication.probableCompletionDelay(packageBytes: 0) == 30)
-        precondition(InstalledApplication.probableCompletionDelay(packageBytes: 800_000_000) == 100)
-        precondition(InstalledApplication.probableCompletionDelay(packageBytes: Int.max) == 180)
+        precondition(InstalledApplication.probableCompletionDelay(packageBytes: 1) == 12)
+        precondition(InstalledApplication.probableCompletionDelay(packageBytes: 800_000_000) == 50)
+        precondition(InstalledApplication.probableCompletionDelay(packageBytes: Int.max) == 60)
+        func estimate(_ elapsed: Double, bytes: Int = 1, placeholder: Bool? = nil,
+                      mismatch: Bool = false, progress: Double? = nil) -> InstallationEstimate {
+            InstallationEstimate.evaluate(elapsed: elapsed, packageBytes: bytes,
+                placeholder: placeholder, buildMismatch: mismatch, currentProgress: progress)
+        }
+        precondition(estimate(11) == .waiting)
+        precondition(estimate(12) == .probable)
+        precondition(estimate(200, bytes: 0) == .waiting) // No completed package.
+        precondition(estimate(20, placeholder: true) == .waiting)
+        precondition(estimate(120, placeholder: true) == .unconfirmed)
+        precondition(estimate(120, mismatch: true) == .unconfirmed)
+        precondition(estimate(20, progress: 0.8) == .waiting)
+        precondition(estimate(120, progress: 0.8) == .unconfirmed)
+        precondition(estimate(20, progress: nil) == .probable) // Previously observed progress disappears.
+        precondition(estimate(20, progress: 0) == .probable) // Never verified.
+        precondition(estimate(20, progress: 1) == .probable)
+        precondition(estimate(49, bytes: 800_000_000) == .waiting)
+        precondition(estimate(50, bytes: 800_000_000) == .probable)
+        precondition(estimate(.nan) == .waiting)
+        precondition(estimate(-1) == .waiting)
 
         let previous = InstalledApplication(bundlePath: "/old/App.app", buildVersion: "3")
         let reinstalled = InstalledApplication(bundlePath: "/new/App.app", buildVersion: "3")

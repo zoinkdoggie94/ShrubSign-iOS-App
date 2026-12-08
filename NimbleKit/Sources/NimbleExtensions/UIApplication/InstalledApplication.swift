@@ -88,9 +88,28 @@ public struct InstalledApplication: Sendable {
 
 }
 
-/// Conservative fallback, never independent system verification.
+/// A bounded estimate, independent of HTTP retries and UI progress high-water marks.
+/// This policy never produces a verified result; registration checks run first.
+public enum InstallationEstimate: Equatable {
+    case waiting, probable, unconfirmed
+
+    public static func evaluate(elapsed: TimeInterval, packageBytes: Int,
+                                placeholder: Bool?, buildMismatch: Bool,
+                                currentProgress: Double?) -> Self {
+        guard elapsed.isFinite, elapsed >= 0, packageBytes > 0 else { return .waiting }
+        let delay = InstalledApplication.probableCompletionDelay(packageBytes: packageBytes)
+        guard elapsed >= delay else { return .waiting }
+        let active = currentProgress.map { $0.isFinite && $0 > 0 && $0 < 1 } ?? false
+        if placeholder == true || buildMismatch || active {
+            // Give positive evidence of ongoing installation more time, but never wait forever.
+            return elapsed >= 120 ? .unconfirmed : .waiting
+        }
+        return .probable
+    }
+}
+
 extension InstalledApplication {
     public static func probableCompletionDelay(packageBytes: Int) -> TimeInterval {
-        min(180, max(30, Double(max(0, packageBytes)) / 8_000_000))
+        min(60, max(12, Double(max(0, packageBytes)) / 16_000_000))
     }
 }

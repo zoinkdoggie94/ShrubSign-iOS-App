@@ -218,7 +218,7 @@ struct InstallPreviewView: View {
     }
 
     private var status: LocalizedStringKey {
-        if showsInstallFallback { return "Transfer complete" }
+        if showsInstallFallback { return "Finalizing installation" }
         switch stage {
         case .packaging: return "Packaging IPA"
         case .preparing: return "Checking install connection"
@@ -239,7 +239,7 @@ struct InstallPreviewView: View {
         if lastManualCheck != nil && (hasDeliveredPayload || verificationDelayed || isInstallUnconfirmed) {
             return verificationReason
         }
-        if showsInstallFallback { return isInstallUnconfirmed ? "IPA delivered to iOS. Installation status was not reported." : "Checking installation status automatically." }
+        if showsInstallFallback { return isInstallUnconfirmed ? "IPA delivered to iOS. Installation status was not reported." : "iOS has the IPA. Checking for a completion signal." }
         switch stage {
         case .waitingForApproval: return "Confirm the system prompt to continue."
         case .transferring: return nil
@@ -370,6 +370,9 @@ struct InstallPreviewView: View {
         guard recordID != nil else { return }
         switch status {
         case .sendingPayload, .installing:
+            // A retry/late HTTP callback must not reopen a resolved attempt.
+            if case .completed = stage { return }
+            if case .issue = stage { return }
             showsInstallBrowser = false
             updatePayloadDelivery()
             if case .installing = status {
@@ -644,11 +647,13 @@ struct InstallPreviewView: View {
             while !Task.isCancelled, recordID == attemptID {
                 let now = ProcessInfo.processInfo.systemUptime
                 updatePayloadDelivery()
-                if hasDeliveredPayload && deliveryObservedAt == nil { deliveryObservedAt = now }
+                
                 if now >= nextSystemCheck {
+                    var currentSystemProgress: Double?
                     if scenePhase == .active,
                        let raw = UIApplication.installProgress(for: bundleID, makeSynchronous: false),
                        raw.isFinite {
+                        currentSystemProgress = raw
                         if hasDeliveredPayload && raw >= 1 { sawSystemProgressComplete = true }
                         if !registrationOnly, raw > viewModel.installProgress,
                            raw - viewModel.installProgress >= 0.01 || raw >= 1 {
@@ -657,25 +662,29 @@ struct InstallPreviewView: View {
                         }
                     }
                     if checkInstalled() { return }
-                    if !registrationOnly, let deliveredAt = deliveryObservedAt,
-                       now - deliveredAt >= InstalledApplication.probableCompletionDelay(packageBytes: packageBytes),
-                       verificationDelayed {
-                        // Never turn a visible placeholder or mismatched build into success.
+                    if !registrationOnly, let deliveredAt = deliveryObservedAt {
                         let current = UIApplication.installedApplication(bundleID)
                         let mismatch = current?.buildVersion.flatMap { observed in
                             installer.packageIdentity?.build.map {
                                 !InstalledApplication.matchesBuild(observed, expected: $0)
                             }
                         } ?? false
-                        if UIApplication.hasInstallPlaceholder(bundleID) != true && !mismatch
-                            && (viewModel.installProgress == 0 || sawSystemProgressComplete) {
+                        let estimate = InstallationEstimate.evaluate(
+                            elapsed: now - deliveredAt, packageBytes: packageBytes,
+                            placeholder: UIApplication.hasInstallPlaceholder(bundleID),
+                            buildMismatch: mismatch, currentProgress: currentSystemProgress)
+                        switch estimate {
+                        case .waiting: break
+                        case .probable:
                             probableCompletion = true
-                            updateVerificationReason("Probable completion: complete IPA delivery followed by a size-adjusted quiet period; iOS verification unavailable.")
+                            updateVerificationReason("Estimated completion after complete delivery; iOS did not provide verification.")
                             finish(nil, unconfirmed: true)
-                        } else {
+                            return
+                        case .unconfirmed:
+                            updateVerificationReason("iOS still reports incomplete or conflicting installation evidence after the verification deadline.")
                             finish(ShrubInstallError.completionUnconfirmed, unconfirmed: true)
+                            return
                         }
-                        return
                     }
                     if !registrationOnly { updateVerificationStatus() }
                     nextSystemCheck = now + (registrationOnly || verificationDelayed || scenePhase != .active ? 4 : 1)
@@ -703,6 +712,9 @@ struct InstallPreviewView: View {
         let streamed = delivery.streamedBytes
         if deliveredBytes != delivered { deliveredBytes = delivered }
         if streamedBytes != streamed { streamedBytes = streamed }
+        if hasDeliveredPayload && deliveryObservedAt == nil {
+            deliveryObservedAt = ProcessInfo.processInfo.systemUptime
+        }
     }
 
     private func updateVerificationStatus() {
