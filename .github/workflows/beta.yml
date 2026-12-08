@@ -5,6 +5,10 @@ on:
     branches: [ "main", "beta/3.4.0" ]
   workflow_dispatch:
 
+# Keep main on the beta channel until an explicit stable promotion.
+env:
+  RELEASE_CHANNEL: beta
+
 permissions:
   contents: write
 
@@ -136,13 +140,15 @@ jobs:
           printf '\n\nSource commit: `%s`\n' "$GITHUB_SHA" >> release_notes.md
 
           RELEASE_FLAG=--prerelease
-          if [ "$GITHUB_REF" = "refs/heads/main" ]; then
+          RELEASE_LABEL=" Beta"
+          if [ "$GITHUB_REF" = "refs/heads/main" ] && [ "$RELEASE_CHANNEL" = "stable" ]; then
             RELEASE_FLAG=--latest
+            RELEASE_LABEL=""
           else
             TAG="v${VERSION}-beta.${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}"
           fi
           gh release create "$TAG" "packages/ShrubSign.ipa" \
-            --title "ShrubSign ${VERSION} · Build ${APP_BUILD}" \
+            --title "ShrubSign ${VERSION}${RELEASE_LABEL} · Build ${APP_BUILD}" \
             --notes-file release_notes.md \
             --target "${{ github.sha }}" \
             "$RELEASE_FLAG"
@@ -150,7 +156,7 @@ jobs:
           echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
 
       - name: Update AltStore repo.json after release
-        if: github.ref == 'refs/heads/main'
+        if: github.ref == 'refs/heads/main' && env.RELEASE_CHANNEL == 'stable'
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ env.RELEASE_TAG }}
@@ -159,7 +165,7 @@ jobs:
           python3 scripts/update_repo.py
 
       - name: Notify Discord
-        if: github.ref == 'refs/heads/main' && vars.SHRUBSIGN_NOTIFY_DISCORD == 'true'
+        if: github.ref == 'refs/heads/main' && env.RELEASE_CHANNEL == 'stable' && vars.SHRUBSIGN_NOTIFY_DISCORD == 'true'
         continue-on-error: true
         env:
           DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
