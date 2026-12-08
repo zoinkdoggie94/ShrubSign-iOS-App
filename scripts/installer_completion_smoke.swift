@@ -27,6 +27,34 @@ struct InstallerCompletionSmoke {
         precondition(estimate(.nan) == .waiting)
         precondition(estimate(-1) == .waiting)
 
+        var tracker = InstallationSettlingTracker()
+        func sample(_ time: Double, progress: Double? = nil, foreground: Bool = true,
+                    mismatch: Bool = false) -> InstallationEstimate {
+            tracker.observe(elapsed: time, packageBytes: 1, placeholder: nil,
+                buildMismatch: mismatch, progress: progress, foreground: foreground)
+        }
+        precondition(sample(12) == .waiting) // One missing response cannot finish.
+        precondition(sample(15) == .waiting)
+        precondition(sample(18) == .probable)
+        tracker = InstallationSettlingTracker()
+        precondition(sample(12, progress: 0.8) == .waiting)
+        precondition(sample(16) == .waiting) // Disappearance needs a settling window.
+        precondition(sample(20) == .waiting)
+        precondition(sample(24) == .probable)
+        tracker = InstallationSettlingTracker()
+        precondition(sample(12) == .waiting)
+        precondition(sample(16, foreground: false) == .waiting)
+        precondition(sample(20) == .waiting)
+        precondition(sample(24) == .waiting)
+        precondition(sample(28) == .probable)
+        tracker = InstallationSettlingTracker()
+        precondition(sample(12) == .waiting)
+        precondition(sample(30) == .waiting) // Long suspension breaks continuity.
+        precondition(sample(30) == .waiting) // Duplicate sampling cannot add evidence.
+        precondition(sample(120, mismatch: true) == .unconfirmed)
+        tracker = InstallationSettlingTracker()
+        precondition(sample(120, foreground: false) == .unconfirmed)
+
         let previous = InstalledApplication(bundlePath: "/old/App.app", buildVersion: "3")
         let reinstalled = InstalledApplication(bundlePath: "/new/App.app", buildVersion: "3")
         let updated = InstalledApplication(bundlePath: "/old/App.app", buildVersion: "4")

@@ -57,6 +57,8 @@ struct InstallPreviewView: View {
     @State private var sawSystemProgressComplete = false
     @State private var systemVerified = false
     @State private var probableCompletion = false
+    @State private var settlingTracker = InstallationSettlingTracker()
+    @State private var reportedOutcome = false
     @State private var deliveryObservedAt: TimeInterval?
     @State private var shareURL: URL?
 
@@ -326,7 +328,7 @@ struct InstallPreviewView: View {
                     Button("Install local trust profile", action: openProfileSetup)
                 }
             }
-            if let onFinished { Button("Skip app") { onFinished(error) } }
+            if onFinished != nil { Button("Skip app") { reportOutcome(error) } }
         }
         Button("Install details", systemImage: "info.circle") { showErrorDetails = true }
         Button(copiedError ? "Copied" : "Copy diagnostics", systemImage: "doc.on.doc", action: copyDiagnostics)
@@ -591,6 +593,8 @@ struct InstallPreviewView: View {
         sawSystemProgressComplete = false
         systemVerified = false
         probableCompletion = false
+        settlingTracker = InstallationSettlingTracker()
+        reportedOutcome = false
         deliveryObservedAt = nil
         wasInstalled = nil
         previousRegistration = nil
@@ -669,10 +673,10 @@ struct InstallPreviewView: View {
                                 !InstalledApplication.matchesBuild(observed, expected: $0)
                             }
                         } ?? false
-                        let estimate = InstallationEstimate.evaluate(
+                        let estimate = settlingTracker.observe(
                             elapsed: now - deliveredAt, packageBytes: packageBytes,
                             placeholder: UIApplication.hasInstallPlaceholder(bundleID),
-                            buildMismatch: mismatch, currentProgress: currentSystemProgress)
+                            buildMismatch: mismatch, progress: currentSystemProgress, foreground: scenePhase == .active)
                         switch estimate {
                         case .waiting: break
                         case .probable:
@@ -694,7 +698,7 @@ struct InstallPreviewView: View {
                     installObservation = nil
                     endBackgroundTask()
                     recordID = nil
-                    onFinished?(ShrubInstallError.completionUnconfirmed)
+                    reportOutcome(ShrubInstallError.completionUnconfirmed)
                     return
                 }
                 let interval: UInt64 = !hasDeliveredPayload && !verificationDelayed && scenePhase == .active
@@ -822,6 +826,10 @@ struct InstallPreviewView: View {
 
     private func finish(_ error: Error?, unconfirmed: Bool = false) {
         if !isSharing, recordID == nil { return }
+        if error != nil {
+            probableCompletion = false
+            systemVerified = false
+        }
         if let recordID {
             ShrubSigningCenter.shared.finish(id: recordID, error: error, unconfirmed: unconfirmed,
                                               detail: isServerInstall ? verificationReason : nil, systemVerified: systemVerified, probable: probableCompletion)
@@ -831,18 +839,32 @@ struct InstallPreviewView: View {
         if let error {
             stage = .issue(error, unconfirmed: unconfirmed)
             if unconfirmed && payloadRequested { pollProgress(registrationOnly: true) }
+            else { reportOutcome(error) }
         } else {
             stage = .completed
             if unconfirmed {
-                pollProgress(registrationOnly: true)
+                if onFinished != nil {
+                    // Bulk accepts the same estimated outcome displayed in the card/history.
+                    recordID = nil
+                    stopMonitoring()
+                    reportOutcome(nil)
+                } else {
+                    pollProgress(registrationOnly: true)
+                }
                 return
             }
             if isServerInstall {
                 handedOff = false
                 installer.stopServers()
             }
-            onFinished?(nil)
+            reportOutcome(nil)
         }
+    }
+
+    private func reportOutcome(_ error: Error?) {
+        guard !reportedOutcome else { return }
+        reportedOutcome = true
+        onFinished?(error)
     }
 
     private func stopMonitoring() {
