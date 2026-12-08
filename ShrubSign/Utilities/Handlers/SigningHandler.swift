@@ -59,6 +59,7 @@ final class SigningHandler: NSObject {
 			throw SigningFileHandlerError.appNotFound
 		}
 		
+        try Task.checkCancellation()
         let started = ProcessInfo.processInfo.systemUptime
         let modifiesInfo = _options.fileSharing || _options.itunesFileSharing || _options.proMotion
             || _options.gameMode || _options.ipadFullscreen || _options.removeSupportedDevices
@@ -107,6 +108,7 @@ final class SigningHandler: NSObject {
 		
         let handler = ZsignHandler(appUrl: movedAppPath, options: _options, cert: appCertificate)
         try await handler.disinject()
+        try Task.checkCancellation()
         let engineStart = ProcessInfo.processInfo.systemUptime
         preparationTime = engineStart - started
 
@@ -121,6 +123,7 @@ final class SigningHandler: NSObject {
 
 		}
 
+        try Task.checkCancellation()
         let saveStart = ProcessInfo.processInfo.systemUptime
         engineTime = saveStart - engineStart
         try await self.move()
@@ -329,17 +332,16 @@ extension SigningHandler {
 	}
     private func _locateMachosAndChangeToSDK26(for app: URL) async throws {
         if let url = Bundle(url: app)?.executableURL {
-            LCPatchMachOForSDK26(app.appendingPathComponent(url.relativePath).relativePath)
+            LCPatchMachOForSDK26(url.path)
         }
     }
     
     @available(iOS 19, *)
     private func _locateMachosAndFixupArm64eSlice(for app: URL) async throws {
-        let machoFiles = _enumerateFiles(at: app) {
-            $0.hasSuffix(".dylib") || $0.hasSuffix(".framework")
-        }
-        
-        for fileURL in machoFiles {
+        // Stream the traversal: avoid retaining every candidate URL for large apps.
+        guard let files = _fileManager.enumerator(at: app, includingPropertiesForKeys: nil) else { return }
+        while let fileURL = files.nextObject() as? URL {
+            try Task.checkCancellation()
             switch fileURL.pathExtension {
             case "dylib":
                 LCPatchMachOFixupARM64eSlice(fileURL.path)
@@ -356,21 +358,7 @@ extension SigningHandler {
         }
     }
     
-    private func _enumerateFiles(at base: URL, where predicate: (String) -> Bool) -> [URL] {
-        guard let fileEnum = _fileManager.enumerator(atPath: base.path) else {
-            return []
-        }
-        
-        var results: [URL] = []
-        
-        while let file = fileEnum.nextObject() as? String {
-            if predicate(file) {
-                results.append(base.appendingPathComponent(file))
-            }
-        }
-        
-        return results
-    }
+
 }
 
 enum SigningFileHandlerError: Error, LocalizedError {

@@ -7,6 +7,7 @@ struct InstallProgressView: View {
     let progress: Double?
     let tint: Color
     let statusIcon: String
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let showsActivity: Bool
 
     @ScaledMetric(relativeTo: .title2) private var iconSize: CGFloat = 48
@@ -42,6 +43,7 @@ struct InstallProgressView: View {
                     let value = min(max(progress, 0), 1)
                     HStack(spacing: 8) {
                         ProgressView(value: value).tint(tint)
+                            .animation(reduceMotion ? nil : .linear(duration: 0.2), value: value)
                         Text(value, format: .percent.precision(.fractionLength(0)))
                             .font(.footnote.weight(.medium))
                             .monospacedDigit()

@@ -19,3 +19,13 @@ Use a development device and a test app you own, signed and distributed through 
 - [ ] Check device logs for concurrency warnings and crashes.
 
 These are manual acceptance checks, not completed tests. Public APIs do not expose universal, independently verifiable installation progress or completion for other apps to an ordinary iOS app. A timeout, transfer completion, or a user statement is not independent system verification.
+
+## Beta tracking follow-up
+- Complete delivery with no observable registration: expect “Probably installed” after 30–180 seconds (size dependent), never “Installed”.
+- Visible placeholder, mismatched build or incomplete observed system progress: retain unconfirmed outcome.
+- Late registration within 90 seconds: upgrade the same history record to Installed.
+- Bulk queue with no system verification: advance with an unconfirmed error after the late-check window, never count estimated results as verified success.
+- Repeat SDK 26 patch signing and verify the executable load commands; executable URL must not be appended to the bundle path a second time.
+- Cancel during ARM64e traversal: stop before signing or saving.
+
+Implementation comparison: Ksign's current InstallPreviewView polls every millisecond and treats progress returning to zero as completion. ShrubSign retains bounded, slower polling and does not treat disappearing progress as verification. The fallback timing is a heuristic, not calibrated device benchmarking; post-transfer failures may remain indistinguishable from success when iOS withholds all signals.

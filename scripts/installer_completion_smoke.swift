@@ -3,6 +3,10 @@ import Foundation
 @main
 struct InstallerCompletionSmoke {
     static func main() {
+        precondition(InstalledApplication.probableCompletionDelay(packageBytes: 0) == 30)
+        precondition(InstalledApplication.probableCompletionDelay(packageBytes: 800_000_000) == 100)
+        precondition(InstalledApplication.probableCompletionDelay(packageBytes: Int.max) == 180)
+
         let previous = InstalledApplication(bundlePath: "/old/App.app", buildVersion: "3")
         let reinstalled = InstalledApplication(bundlePath: "/new/App.app", buildVersion: "3")
         let updated = InstalledApplication(bundlePath: "/old/App.app", buildVersion: "4")

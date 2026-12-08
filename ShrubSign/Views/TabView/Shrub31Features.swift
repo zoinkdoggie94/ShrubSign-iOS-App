@@ -44,10 +44,11 @@ final class ShrubSigningCenter: ObservableObject {
         if records.count > 100 { records = Array(records.prefix(100)) }
         persist()
     }
-    func finish(id: UUID, error: Error?, unconfirmed: Bool = false, verifiedByUser: Bool = false, detail: String? = nil, systemVerified: Bool = false, appOpened: Bool = false) {
+    func finish(id: UUID, error: Error?, unconfirmed: Bool = false, verifiedByUser: Bool = false, detail: String? = nil, systemVerified: Bool = false, appOpened: Bool = false, probable: Bool = false) {
         guard let index = records.firstIndex(where: { $0.id == id }) else { return }
         let isInstallation = records[index].kind == "Installation"
-        if unconfirmed { records[index].status = "Unconfirmed" }
+        if probable && error == nil { records[index].status = "Probably installed" }
+        else if unconfirmed { records[index].status = "Unconfirmed" }
         else if error != nil { records[index].status = "Failed" }
         else if isInstallation { records[index].status = systemVerified ? "Installed" : (appOpened ? "App opened" : (verifiedByUser ? "User confirmed" : "Installer reported")) }
         else { records[index].status = "Completed" }

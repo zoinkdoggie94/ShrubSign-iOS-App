@@ -87,3 +87,10 @@ public struct InstalledApplication: Sendable {
     }
 
 }
+
+/// Conservative fallback, never independent system verification.
+extension InstalledApplication {
+    public static func probableCompletionDelay(packageBytes: Int) -> TimeInterval {
+        min(180, max(30, Double(max(0, packageBytes)) / 8_000_000))
+    }
+}
