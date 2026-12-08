@@ -647,7 +647,7 @@ struct InstallPreviewView: View {
             while !Task.isCancelled, recordID == attemptID {
                 let now = ProcessInfo.processInfo.systemUptime
                 updatePayloadDelivery()
-                
+
                 if now >= nextSystemCheck {
                     var currentSystemProgress: Double?
                     if scenePhase == .active,
