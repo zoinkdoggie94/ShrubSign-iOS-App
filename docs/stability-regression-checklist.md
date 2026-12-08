@@ -21,7 +21,7 @@ Use a development device and a test app you own, signed and distributed through 
 These are manual acceptance checks, not completed tests. Public APIs do not expose universal, independently verifiable installation progress or completion for other apps to an ordinary iOS app. A timeout, transfer completion, or a user statement is not independent system verification.
 
 ## Beta tracking follow-up
-- Complete delivery with no observable registration: expect “Probably installed” after 12–60 seconds (size dependent), never “Installed”.
+- Complete delivery with no observable registration: expect “Installed” after 12–60 seconds (size dependent), with the estimate source retained in history details and diagnostics.
 - Visible placeholder, mismatched build or incomplete observed system progress: retain unconfirmed outcome.
 - Late registration within 90 seconds: upgrade the same history record to Installed.
 - Bulk queue with no system verification: advance with an unconfirmed error after the late-check window, never count estimated results as verified success.

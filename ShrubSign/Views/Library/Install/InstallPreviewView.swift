@@ -227,7 +227,7 @@ struct InstallPreviewView: View {
             return installProgressStale ? "Waiting for iOS…" : "Sending app…"
         case .installing:
             return "Installing…"
-        case .completed: return isSharing ? "Exported" : (systemVerified ? "Installed" : (probableCompletion ? "Probably installed" : "Installer reported completion"))
+        case .completed: return isSharing ? "Exported" : (systemVerified || probableCompletion ? "Installed" : "Installer reported completion")
         case .issue(_, let unconfirmed):
             if unconfirmed { return "Installation result pending" }
             return "Installation failed"
@@ -235,7 +235,7 @@ struct InstallPreviewView: View {
     }
 
     private var detail: String? {
-        if probableCompletion { return "The IPA was delivered and no further activity was reported. iOS did not provide verification." }
+        if probableCompletion { return nil }
         if lastManualCheck != nil && (hasDeliveredPayload || verificationDelayed || isInstallUnconfirmed) {
             return verificationReason
         }
@@ -267,7 +267,7 @@ struct InstallPreviewView: View {
         case .installing:
             guard viewModel.installProgress > 0, !verificationDelayed else { return nil }
             return min(viewModel.installProgress, 0.99)
-        case .completed where systemVerified || isSharing: return 1
+        case .completed where systemVerified || probableCompletion || isSharing: return 1
         default: return nil
         }
     }
@@ -289,7 +289,7 @@ struct InstallPreviewView: View {
     private var tint: Color {
         if showsInstallFallback { return .secondary }
         switch stage {
-        case .completed: return systemVerified || isSharing ? .green.opacity(0.72) : .secondary
+        case .completed: return systemVerified || probableCompletion || isSharing ? .green.opacity(0.72) : .secondary
         case .issue(_, false): return .red.opacity(0.8)
         default: return .secondary
         }

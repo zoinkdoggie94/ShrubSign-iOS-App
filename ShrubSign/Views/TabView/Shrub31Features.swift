@@ -47,7 +47,7 @@ final class ShrubSigningCenter: ObservableObject {
     func finish(id: UUID, error: Error?, unconfirmed: Bool = false, verifiedByUser: Bool = false, detail: String? = nil, systemVerified: Bool = false, appOpened: Bool = false, probable: Bool = false) {
         guard let index = records.firstIndex(where: { $0.id == id }) else { return }
         let isInstallation = records[index].kind == "Installation"
-        if probable && error == nil { records[index].status = "Probably installed" }
+        if probable && error == nil { records[index].status = "Installed" }
         else if unconfirmed { records[index].status = "Unconfirmed" }
         else if error != nil { records[index].status = "Failed" }
         else if isInstallation { records[index].status = systemVerified ? "Installed" : (appOpened ? "App opened" : (verifiedByUser ? "User confirmed" : "Installer reported")) }
