@@ -57,7 +57,7 @@ struct InstallPreviewView: View {
     @State private var sawSystemProgressComplete = false
     @State private var systemVerified = false
     @State private var probableCompletion = false
-    @State private var settlingTracker = InstallationSettlingTracker()
+    @State private var estimateTask: Task<Void, Never>?
     @State private var reportedOutcome = false
     @State private var deliveryObservedAt: TimeInterval?
     @State private var shareURL: URL?
@@ -115,7 +115,7 @@ struct InstallPreviewView: View {
                 if PersonalSSL.isTrusted() { profileMessage = "Local profile trusted. Tap Try again to continue." }
             } else if handedOff, recordID != nil {
                 updatePayloadDelivery()
-                if !checkInstalled() { updateVerificationStatus() }
+                if !finishDeliveryEstimate(), !checkInstalled() { updateVerificationStatus() }
             }
         }
         .onAppear {
@@ -226,7 +226,7 @@ struct InstallPreviewView: View {
         case .preparing: return "Checking install connection"
         case .waitingForApproval: return "Waiting for iOS approval"
         case .transferring:
-            return installProgressStale ? "Waiting for iOS…" : "Sending app…"
+            return installProgressStale ? "Transfer paused…" : "Sending app…"
         case .installing:
             return "Installing…"
         case .completed: return isSharing ? "Exported" : (systemVerified || probableCompletion ? "Installed" : "Installer reported completion")
@@ -241,7 +241,7 @@ struct InstallPreviewView: View {
         if lastManualCheck != nil && (hasDeliveredPayload || verificationDelayed || isInstallUnconfirmed) {
             return verificationReason
         }
-        if showsInstallFallback { return isInstallUnconfirmed ? "IPA delivered to iOS. Installation status was not reported." : "iOS has the IPA. Checking for a completion signal." }
+        if showsInstallFallback { return isInstallUnconfirmed ? "IPA delivered to iOS. Installation status was not reported." : "Finishing the installation estimate…" }
         switch stage {
         case .waitingForApproval: return "Confirm the system prompt to continue."
         case .transferring: return nil
@@ -342,6 +342,8 @@ struct InstallPreviewView: View {
             "Bundle \(installer.packageIdentity?.identifier ?? "unknown")",
             "Expected build \(installer.packageIdentity?.build ?? "unknown")",
             "Observed build \(observedBuild ?? "unavailable")",
+            "Estimation age \(deliveryObservedAt.map { Int(ProcessInfo.processInfo.systemUptime - $0) } ?? 0) seconds",
+            "Estimation target \(Int(InstalledApplication.probableCompletionDelay(packageBytes: packageBytes))) seconds",
             "IPA requested \(payloadRequested || installer.hasPayloadRequest ? "yes" : "no")",
             "IPA streamed \(streamedBytes) / \(packageBytes) bytes",
             "IPA delivered \(deliveredBytes) / \(packageBytes) bytes",
@@ -593,7 +595,8 @@ struct InstallPreviewView: View {
         sawSystemProgressComplete = false
         systemVerified = false
         probableCompletion = false
-        settlingTracker = InstallationSettlingTracker()
+        estimateTask?.cancel()
+        estimateTask = nil
         reportedOutcome = false
         deliveryObservedAt = nil
         wasInstalled = nil
@@ -652,12 +655,11 @@ struct InstallPreviewView: View {
                 let now = ProcessInfo.processInfo.systemUptime
                 updatePayloadDelivery()
 
+                if !registrationOnly, finishDeliveryEstimate() { return }
                 if now >= nextSystemCheck {
-                    var currentSystemProgress: Double?
                     if scenePhase == .active,
                        let raw = UIApplication.installProgress(for: bundleID, makeSynchronous: false),
                        raw.isFinite {
-                        currentSystemProgress = raw
                         if hasDeliveredPayload && raw >= 1 { sawSystemProgressComplete = true }
                         if !registrationOnly, raw > viewModel.installProgress,
                            raw - viewModel.installProgress >= 0.01 || raw >= 1 {
@@ -666,30 +668,6 @@ struct InstallPreviewView: View {
                         }
                     }
                     if checkInstalled() { return }
-                    if !registrationOnly, let deliveredAt = deliveryObservedAt {
-                        let current = UIApplication.installedApplication(bundleID)
-                        let mismatch = current?.buildVersion.flatMap { observed in
-                            installer.packageIdentity?.build.map {
-                                !InstalledApplication.matchesBuild(observed, expected: $0)
-                            }
-                        } ?? false
-                        let estimate = settlingTracker.observe(
-                            elapsed: now - deliveredAt, packageBytes: packageBytes,
-                            placeholder: UIApplication.hasInstallPlaceholder(bundleID),
-                            buildMismatch: mismatch, progress: currentSystemProgress, foreground: scenePhase == .active)
-                        switch estimate {
-                        case .waiting: break
-                        case .probable:
-                            probableCompletion = true
-                            updateVerificationReason("Estimated completion after complete delivery; iOS did not provide verification.")
-                            finish(nil, unconfirmed: true)
-                            return
-                        case .unconfirmed:
-                            updateVerificationReason("iOS still reports incomplete or conflicting installation evidence after the verification deadline.")
-                            finish(ShrubInstallError.completionUnconfirmed, unconfirmed: true)
-                            return
-                        }
-                    }
                     if !registrationOnly { updateVerificationStatus() }
                     nextSystemCheck = now + (registrationOnly || verificationDelayed || scenePhase != .active ? 4 : 1)
                 }
@@ -718,7 +696,30 @@ struct InstallPreviewView: View {
         if streamedBytes != streamed { streamedBytes = streamed }
         if hasDeliveredPayload && deliveryObservedAt == nil {
             deliveryObservedAt = ProcessInfo.processInfo.systemUptime
+            // Independent of private APIs, foreground sampling and HTTP retry activity.
+            let attemptID = recordID
+            let delay = InstalledApplication.probableCompletionDelay(packageBytes: packageBytes)
+            estimateTask = Task { @MainActor in
+                do { try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000)) }
+                catch { return }
+                guard !Task.isCancelled, recordID == attemptID else { return }
+                _ = finishDeliveryEstimate()
+            }
         }
+    }
+
+    @discardableResult
+    private func finishDeliveryEstimate() -> Bool {
+        guard isServerInstall, recordID != nil, !probableCompletion,
+              hasDeliveredPayload, let deliveredAt = deliveryObservedAt,
+              InstallationEstimate.evaluate(
+                elapsed: ProcessInfo.processInfo.systemUptime - deliveredAt,
+                packageBytes: packageBytes) == .probable else { return false }
+        if case .issue(_, false) = stage { return false }
+        probableCompletion = true
+        updateVerificationReason("Estimated from complete delivery and package-size settling time; no iOS signal required.")
+        finish(nil)
+        return true
     }
 
     private func updateVerificationStatus() {
@@ -832,7 +833,7 @@ struct InstallPreviewView: View {
         }
         if let recordID {
             ShrubSigningCenter.shared.finish(id: recordID, error: error, unconfirmed: unconfirmed,
-                                              detail: isServerInstall ? verificationReason : nil, systemVerified: systemVerified, probable: probableCompletion)
+                                              detail: isServerInstall ? diagnostics : nil, systemVerified: systemVerified, probable: probableCompletion)
         }
         if !unconfirmed { recordID = nil }
         stopMonitoring()
@@ -868,6 +869,8 @@ struct InstallPreviewView: View {
     }
 
     private func stopMonitoring() {
+        estimateTask?.cancel()
+        estimateTask = nil
         showsInstallBrowser = false
         openingSafari = false
         openingSystemPrompt = false
@@ -897,7 +900,7 @@ struct InstallPreviewView: View {
             if !isInstallUnconfirmed && !probableCompletion {
                 ShrubSigningCenter.shared.finish(id: recordID,
                     error: hasDeliveredPayload ? nil : ShrubInstallError.installSheetClosed,
-                    unconfirmed: true, detail: hasDeliveredPayload ? "IPA sent. iOS did not report installation completion." : nil)
+                    unconfirmed: true, detail: diagnostics)
             }
             self.recordID = nil
         }

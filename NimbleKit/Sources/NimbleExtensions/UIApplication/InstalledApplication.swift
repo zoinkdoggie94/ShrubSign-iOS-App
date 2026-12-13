@@ -88,71 +88,20 @@ public struct InstalledApplication: Sendable {
 
 }
 
-/// A bounded estimate, independent of HTTP retries and UI progress high-water marks.
-/// This policy never produces a verified result; registration checks run first.
+/// Delivery-only fallback. Caller must have observed complete delivery and must
+/// terminate explicit failures before consulting this policy.
 public enum InstallationEstimate: Equatable {
-    case waiting, probable, unconfirmed
+    case waiting, probable
 
-    public static func evaluate(elapsed: TimeInterval, packageBytes: Int,
-                                placeholder: Bool?, buildMismatch: Bool,
-                                currentProgress: Double?) -> Self {
+    public static func evaluate(elapsed: TimeInterval, packageBytes: Int) -> Self {
         guard elapsed.isFinite, elapsed >= 0, packageBytes > 0 else { return .waiting }
-        let delay = InstalledApplication.probableCompletionDelay(packageBytes: packageBytes)
-        guard elapsed >= delay else { return .waiting }
-        let active = currentProgress.map { $0.isFinite && $0 > 0 && $0 < 1 } ?? false
-        if placeholder == true || buildMismatch || active {
-            // Give positive evidence of ongoing installation more time, but never wait forever.
-            return elapsed >= 120 ? .unconfirmed : .waiting
-        }
-        return .probable
+        return elapsed >= InstalledApplication.probableCompletionDelay(packageBytes: packageBytes)
+            ? .probable : .waiting
     }
 }
 
 extension InstalledApplication {
     public static func probableCompletionDelay(packageBytes: Int) -> TimeInterval {
         min(60, max(12, Double(max(0, packageBytes)) / 16_000_000))
-    }
-}
-
-
-// Attempt-local evidence filter. Require repeated foreground observations before
-// accepting an estimate; a single missing private-API response is not enough.
-public struct InstallationSettlingTracker {
-    private var clearSince: TimeInterval?
-    private var lastObservation: TimeInterval?
-    private var clearSamples = 0
-
-    public init() {}
-
-    public mutating func observe(elapsed: TimeInterval, packageBytes: Int,
-                                 placeholder: Bool?, buildMismatch: Bool,
-                                 progress: Double?, foreground: Bool) -> InstallationEstimate {
-        guard elapsed.isFinite, elapsed >= 0, packageBytes > 0 else { return .waiting }
-        let candidate = InstallationEstimate.evaluate(elapsed: elapsed, packageBytes: packageBytes,
-            placeholder: placeholder, buildMismatch: buildMismatch, currentProgress: progress)
-        // Never assume a suspended app sampled the system successfully.
-        guard foreground else {
-            clearSince = nil
-            clearSamples = 0
-            return elapsed >= 120 ? .unconfirmed : .waiting
-        }
-        if let previous = lastObservation, elapsed <= previous { return .waiting }
-        if let previous = lastObservation, elapsed - previous > 8 {
-            clearSince = nil
-            clearSamples = 0
-        }
-        lastObservation = elapsed
-        let active = progress.map { $0.isFinite && $0 > 0 && $0 < 1 } ?? false
-        if placeholder == true || buildMismatch || active {
-            clearSince = nil
-            clearSamples = 0
-            return candidate
-        }
-        if clearSince == nil { clearSince = elapsed }
-        clearSamples += 1
-        if candidate == .probable, clearSamples >= 3, elapsed - (clearSince ?? elapsed) >= 6 {
-            return .probable
-        }
-        return elapsed >= 120 ? .unconfirmed : .waiting
     }
 }

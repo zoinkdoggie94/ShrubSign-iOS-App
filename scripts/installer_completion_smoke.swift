@@ -6,54 +6,16 @@ struct InstallerCompletionSmoke {
         precondition(InstalledApplication.probableCompletionDelay(packageBytes: 1) == 12)
         precondition(InstalledApplication.probableCompletionDelay(packageBytes: 800_000_000) == 50)
         precondition(InstalledApplication.probableCompletionDelay(packageBytes: Int.max) == 60)
-        func estimate(_ elapsed: Double, bytes: Int = 1, placeholder: Bool? = nil,
-                      mismatch: Bool = false, progress: Double? = nil) -> InstallationEstimate {
-            InstallationEstimate.evaluate(elapsed: elapsed, packageBytes: bytes,
-                placeholder: placeholder, buildMismatch: mismatch, currentProgress: progress)
-        }
-        precondition(estimate(11) == .waiting)
-        precondition(estimate(12) == .probable)
-        precondition(estimate(200, bytes: 0) == .waiting) // No completed package.
-        precondition(estimate(20, placeholder: true) == .waiting)
-        precondition(estimate(120, placeholder: true) == .unconfirmed)
-        precondition(estimate(120, mismatch: true) == .unconfirmed)
-        precondition(estimate(20, progress: 0.8) == .waiting)
-        precondition(estimate(120, progress: 0.8) == .unconfirmed)
-        precondition(estimate(20, progress: nil) == .probable) // Previously observed progress disappears.
-        precondition(estimate(20, progress: 0) == .probable) // Never verified.
-        precondition(estimate(20, progress: 1) == .probable)
-        precondition(estimate(49, bytes: 800_000_000) == .waiting)
-        precondition(estimate(50, bytes: 800_000_000) == .probable)
-        precondition(estimate(.nan) == .waiting)
-        precondition(estimate(-1) == .waiting)
-
-        var tracker = InstallationSettlingTracker()
-        func sample(_ time: Double, progress: Double? = nil, foreground: Bool = true,
-                    mismatch: Bool = false) -> InstallationEstimate {
-            tracker.observe(elapsed: time, packageBytes: 1, placeholder: nil,
-                buildMismatch: mismatch, progress: progress, foreground: foreground)
-        }
-        precondition(sample(12) == .waiting) // One missing response cannot finish.
-        precondition(sample(15) == .waiting)
-        precondition(sample(18) == .probable)
-        tracker = InstallationSettlingTracker()
-        precondition(sample(12, progress: 0.8) == .waiting)
-        precondition(sample(16) == .waiting) // Disappearance needs a settling window.
-        precondition(sample(20) == .waiting)
-        precondition(sample(24) == .probable)
-        tracker = InstallationSettlingTracker()
-        precondition(sample(12) == .waiting)
-        precondition(sample(16, foreground: false) == .waiting)
-        precondition(sample(20) == .waiting)
-        precondition(sample(24) == .waiting)
-        precondition(sample(28) == .probable)
-        tracker = InstallationSettlingTracker()
-        precondition(sample(12) == .waiting)
-        precondition(sample(30) == .waiting) // Long suspension breaks continuity.
-        precondition(sample(30) == .waiting) // Duplicate sampling cannot add evidence.
-        precondition(sample(120, mismatch: true) == .unconfirmed)
-        tracker = InstallationSettlingTracker()
-        precondition(sample(120, foreground: false) == .unconfirmed)
+        precondition(InstallationEstimate.evaluate(elapsed: 11, packageBytes: 1) == .waiting)
+        precondition(InstallationEstimate.evaluate(elapsed: 12, packageBytes: 1) == .probable)
+        precondition(InstallationEstimate.evaluate(elapsed: 49, packageBytes: 800_000_000) == .waiting)
+        precondition(InstallationEstimate.evaluate(elapsed: 50, packageBytes: 800_000_000) == .probable)
+        precondition(InstallationEstimate.evaluate(elapsed: 60, packageBytes: Int.max) == .probable)
+        // Resuming after a long suspension immediately accepts the elapsed deadline.
+        precondition(InstallationEstimate.evaluate(elapsed: 600, packageBytes: 1) == .probable)
+        precondition(InstallationEstimate.evaluate(elapsed: 600, packageBytes: 0) == .waiting)
+        precondition(InstallationEstimate.evaluate(elapsed: .nan, packageBytes: 1) == .waiting)
+        precondition(InstallationEstimate.evaluate(elapsed: -1, packageBytes: 1) == .waiting)
 
         let previous = InstalledApplication(bundlePath: "/old/App.app", buildVersion: "3")
         let reinstalled = InstalledApplication(bundlePath: "/new/App.app", buildVersion: "3")
