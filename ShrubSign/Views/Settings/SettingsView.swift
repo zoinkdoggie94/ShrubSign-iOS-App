@@ -10,6 +10,7 @@ import NimbleViews
 
 // MARK: - View
 struct SettingsView: View {
+    @AppStorage("Shrub.betaUI") private var _betaUI = true
     @AppStorage("feather.selectedCert") private var _storedSelectedCert: Int = 0
     @FetchRequest(
         entity: CertificatePair.entity(),
@@ -35,6 +36,12 @@ struct SettingsView: View {
 		NBNavigationView(.localized("Settings")) {
 			Form {
 				_feedback()
+
+				Section {
+					Toggle("Beta UI", isOn: $_betaUI)
+				} footer: {
+					Text("Turn this off to go back to the classic layout.")
+				}
 				
 				Section {
                     NavigationLink(destination: ShrubUpdatesView()) {

@@ -8,10 +8,14 @@
 import SwiftUI
 
 struct VariedTabbarView: View {
+	@AppStorage("Shrub.betaUI") private var _betaUI = true
+	
 	init() {}
 	
 	var body: some View {
-		if #available(iOS 18, *) {
+		if _betaUI {
+			BetaTabbarView()
+		} else if #available(iOS 18, *) {
 			ExtendedTabbarView()
 		} else {
 			TabbarView()
