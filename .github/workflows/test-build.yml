@@ -1,0 +1,25 @@
+name: Test build beta
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: beta/4.0-ui
+          submodules: recursive
+      - run: echo "DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer" >> "$GITHUB_ENV"
+      - name: Build
+        run: |
+          set -o pipefail
+          make 2>&1 | tee build.log
+      - name: Show errors
+        if: failure()
+        run: grep -nE 'error:|BUILD FAILED' build.log | head -40
+      - uses: actions/upload-artifact@v7
+        if: success()
+        with:
+          path: packages/ShrubSign.ipa
+          archive: false
